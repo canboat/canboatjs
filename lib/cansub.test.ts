@@ -132,7 +132,8 @@ describe('CansubStream', () => {
       host: '2c08fbb4-eth.local',
       channel: 2,
       bitrate: 250000,
-      samplePoint: 87.5
+      samplePoint: 87.5,
+      syncTime: false
     })
   })
 
@@ -195,6 +196,30 @@ describe('CansubStream', () => {
     expect(pushed[0].pgn.prio).toBe(2)
     expect(pushed[0].length).toBe(8)
     expect(pushed[0].data.toString('hex')).toBe('0001020304050607')
+  })
+
+  test('passes on address claims from another device that uses our address', async () => {
+    const app = makeApp()
+    const { stream, channel } = await connect({ app, actAsCanDevice: true })
+    stream.candevice.cansend = true
+    const src = stream.candevice.address
+    const pushed: any[] = []
+    stream.on('data', (frame: any) => pushed.push(frame))
+
+    channel.receive([
+      {
+        arbitration_id: encodeCanId({ pgn: 60928, prio: 6, src, dst: 255 }),
+        ide: true,
+        data: [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      {
+        arbitration_id: encodeCanId({ ...HEADING, src }),
+        ide: true,
+        data: [0, 1, 2, 3, 4, 5, 6, 7]
+      }
+    ])
+
+    expect(pushed.map((frame) => frame.pgn.pgn)).toEqual([60928])
   })
 
   test('the analyzer joins fast-packet frames into one message', async () => {
@@ -339,6 +364,19 @@ describe('CansubStream', () => {
     })
 
     stream.end()
+    created.pop()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(channel.isOpen).toBe(false)
+    expect(openChannel).toHaveBeenCalledTimes(1)
+  })
+
+  test('destroy() closes the channel without reconnecting', async () => {
+    const { stream, openChannel, channel } = await connect({
+      reconnectIntervalMs: 1
+    })
+
+    stream.destroy()
     created.pop()
     await new Promise((r) => setTimeout(r, 20))
 

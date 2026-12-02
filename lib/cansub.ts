@@ -148,7 +148,10 @@ CansubStream.prototype.connect = async function () {
       host: this.host,
       channel: this.channel,
       bitrate: this.bitrate,
-      samplePoint: SAMPLE_POINT
+      samplePoint: SAMPLE_POINT,
+      // Leave the device clock alone (PTP may set it): frames get the
+      // receive time here.
+      syncTime: false
     })
   } catch (err: any) {
     this.onError(
@@ -221,7 +224,9 @@ CansubStream.prototype.onFrames = function (frames: CanFrame[]) {
       continue
     }
     const pgn = parseCanId(frame.arbitration_id)
+    // Address claims always go through, as from canbus.
     if (
+      pgn.pgn != 60928 &&
       this.candevice &&
       this.candevice.cansend &&
       pgn.src === this.candevice.address
@@ -342,6 +347,15 @@ CansubStream.prototype.pipe = function (pipeTo: any) {
     this.plainText = true
   }
   return (CansubStream as any).super_.prototype.pipe.call(this, pipeTo)
+}
+
+// A destroyed stream (e.g. a failed pipeline) closes the channel too.
+CansubStream.prototype._destroy = function (
+  err: Error | null,
+  callback: (error?: Error | null) => void
+) {
+  this.end()
+  callback(err)
 }
 
 CansubStream.prototype.end = function () {
