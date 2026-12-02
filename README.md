@@ -61,6 +61,7 @@ npm install @canboat/canboatjs
 - **Optional Dependencies**:
   - `serialport`: For serial device communication
   - `socketcan`: For direct CAN bus access on Linux
+  - `@csselectronics/node-client`: For CSS Electronics CANsub interfaces
 
 ## Quick Start
 
@@ -137,6 +138,7 @@ The encoder takes the same form. A nested record's count may be left out: it is 
 ### CAN Bus Interfaces
 - **SocketCAN devices** - Direct Linux CAN bus interface
 - **Various CAN adapters** - Hardware CAN interfaces compatible with SocketCAN
+- **CSS Electronics CANsub.2** & **CANsub.4** - USB and Ethernet CAN interfaces
 
 ### Supported Data Formats
 - **Actisense Serial Format** - Standard Actisense ASCII format
@@ -530,6 +532,7 @@ can't be set, every PGN is read, with a warning, and the status says
 - `iKonvert` - Digital Yacht iKonvert interface
 - `Venus` - Victron Venus OS interface
 - `serial` - Actisense NGT-1 serial interface
+- `Cansub` - CSS Electronics CANsub interface (`{ host, channel }`, at 250 kbit/s)
 
 ### Utility Functions
 

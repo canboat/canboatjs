@@ -105,6 +105,7 @@
   },
   "gypfile": true,
   "optionalDependencies": {
+    "@csselectronics/node-client": "^0.2.0",
     "@serialport/parser-readline": "11.x.x",
     "serialport": "11.x.x"
   },
