@@ -9,6 +9,11 @@ on:
     types: [trigger-workflow]
   workflow_dispatch:
 
+# The jobs build and test other repositories against this one, so the token
+# needs no write access.
+permissions:
+  contents: read
+
 jobs:
   dependent:
     # One job per dependent, so a broken one is named in its own check and

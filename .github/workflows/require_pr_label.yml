@@ -2,6 +2,10 @@ name: Pull Request Labels
 on:
   pull_request:
     types: [opened, labeled, unlabeled, synchronize]
+# The job only reads the pull request's labels.
+permissions:
+  issues: read
+  pull-requests: read
 jobs:
   label:
     runs-on: ubuntu-latest
