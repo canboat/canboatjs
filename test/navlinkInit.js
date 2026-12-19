@@ -42,7 +42,6 @@ describe('NavLink2 initialisation', function () {
             reply = '$PDGY,ACK,N2NET_INIT,ALL'
           }
           if (reply) socket.write(reply + '\r\n')
-          if (reply === '$PDGY,NAK,ALREADY_INITIALISED') finish(false)
         })
         socket.write('$PDGY,000000,,,,,,,\r\n')
       })
@@ -51,7 +50,11 @@ describe('NavLink2 initialisation', function () {
       const socket = net.connect(server.address().port, '127.0.0.1')
       app.on('navlink2-out', (command) => socket.write(command))
       app.on('nmea2000OutAvailable', () => finish(true))
-      const stream = new iKonvertStream({ app, tcp: true })
+      const stream = new iKonvertStream({
+        app,
+        tcp: true,
+        allowFactoryReset: true
+      })
       const incoming = socket.pipe(split())
       incoming.on('data', (line) => stream.write(line))
       let timeout
@@ -67,9 +70,14 @@ describe('NavLink2 initialisation', function () {
         ])
         expect(setup, `commands: ${commands.join('; ')}`).to.equal(true)
         expect(stream.cansend).to.equal(true)
-        expect(commands.indexOf('$PDGY,N2NET_RESET')).to.be.lessThan(
-          commands.findIndex((c) => c.startsWith('$PDGY,TX_LIST,'))
-        )
+        const names = commands.map((c) => c.split(',')[1])
+        const configure = ['N2NET_MODE', 'TX_LIMIT', 'TX_LIST']
+        expect(names).to.deep.equal([
+          'N2NET_OFFLINE',
+          ...configure,
+          ...(alreadyInitialised ? ['N2NET_RESET', ...configure] : []),
+          'N2NET_INIT'
+        ])
         const frame = '!PDGY,129033,3,160,255,9688.16,7U/cwPIuAAA='
         const delivered = new Promise((resolve) => stream.once('data', resolve))
         peer.write(frame + '\r\n')
@@ -84,4 +92,124 @@ describe('NavLink2 initialisation', function () {
       }
     })
   }
+
+  function gateway(options = {}, start = true) {
+    const app = new EventEmitter()
+    const commands = []
+    const errors = []
+    const tcp = options.tcp !== false
+    app.on(tcp ? 'navlink2-out' : 'ikonvertOut', (c) =>
+      commands.push(c.trim().split(',')[1])
+    )
+    app.setProviderError = (_, msg) => errors.push(msg)
+    const stream = new iKonvertStream({ app, tcp, ...options })
+    const line = (msg) => stream.write('$PDGY,' + msg)
+    const banner = () => line('TEXT,Digital_Yacht_NavLink2')
+    const configure = () => {
+      if (tcp) line('ACK,N2NET_MODE')
+      line('ACK,TX_LIMIT')
+    }
+    line('000000,,,,,,,')
+    banner()
+    if (start) configure()
+    return { stream, commands, errors, line, banner, configure }
+  }
+
+  it('leaves an already configured gateway alone by default', function () {
+    const g = gateway()
+    g.line('NAK,ALREADY_INITIALISED')
+    g.stream.sentTime = Date.now() - 5100
+    g.line('000000,,,,,,,')
+    expect(g.commands).to.deep.equal([
+      'N2NET_OFFLINE',
+      'N2NET_MODE',
+      'TX_LIMIT',
+      'TX_LIST'
+    ])
+    expect(g.errors).to.have.length(1)
+    expect(g.stream.cansend).to.equal(false)
+    g.stream.end()
+  })
+
+  it('never resets a serial gateway or reacts to a different rejection', function () {
+    for (const tcp of [false, true]) {
+      const g = gateway({ tcp, allowFactoryReset: true })
+      g.line(tcp ? 'NAK,UNKNOWN_PGN' : 'NAK,ALREADY_INITIALISED')
+      expect(g.commands).to.include('TX_LIST')
+      expect(g.commands).not.to.include('N2NET_RESET')
+      g.stream.end()
+    }
+  })
+
+  it('does not mistake a delayed TX_LIMIT rejection for a TX_LIST rejection', function () {
+    const g = gateway({ allowFactoryReset: true }, false)
+    g.line('ACK,N2NET_MODE')
+    g.line('000000,,,,,,,')
+    g.line('NAK,ALREADY_INITIALISED')
+    expect(g.commands.at(-1)).to.equal('TX_LIST')
+    expect(g.commands).not.to.include('N2NET_RESET')
+    g.stream.end()
+  })
+
+  it('does not reset on ambiguous replies after retrying a command', function () {
+    const g = gateway({ allowFactoryReset: true }, false)
+    g.line('ACK,N2NET_MODE')
+    g.stream.sentTime = Date.now() - 5100
+    g.line('000000,,,,,,,')
+    expect(g.commands.slice(-2)).to.deep.equal(['TX_LIMIT', 'TX_LIMIT'])
+    g.line('ACK,TX_LIMIT')
+    g.line('NAK,ALREADY_INITIALISED')
+    expect(g.commands.at(-1)).to.equal('TX_LIST')
+    expect(g.commands).not.to.include('N2NET_RESET')
+    g.stream.end()
+  })
+
+  it('discards unused reset permission after successful setup', function () {
+    const g = gateway({ allowFactoryReset: true })
+    g.line('ACK,TX_LIST')
+    g.line('ACK,N2NET_INIT,ALL')
+    expect(g.stream.cansend).to.equal(true)
+    g.banner()
+    g.configure()
+    g.line('NAK,ALREADY_INITIALISED')
+    expect(g.commands).not.to.include('N2NET_RESET')
+    expect(g.stream.cansend).to.equal(false)
+    g.stream.end()
+  })
+
+  it('does not repeat a refused or unacknowledged reset', function () {
+    for (const refused of [true, false]) {
+      const g = gateway({ allowFactoryReset: true })
+      g.line('NAK,ALREADY_INITIALISED')
+      if (refused) g.line('NAK,WRONG_MODE')
+      for (let i = 0; i < 2; i++) {
+        g.stream.sentTime = Date.now() - 5100
+        g.line('000000,,,,,,,')
+      }
+      g.line('ACK,N2NET_RESET')
+      expect(g.commands.filter((c) => c === 'N2NET_RESET')).to.have.length(1)
+      expect(g.commands.at(-1)).to.equal('N2NET_RESET')
+      expect(g.stream.cansend).to.equal(false)
+      expect(g.errors).to.have.length(1)
+      g.stream.end()
+    }
+  })
+
+  it('allows only one recovery per stream, including after a reboot', function () {
+    const g = gateway({ allowFactoryReset: true })
+    g.line('NAK,ALREADY_INITIALISED')
+    g.line('ACK,N2NET_RESET')
+    g.configure()
+    g.line('ACK,TX_LIST')
+    g.line('ACK,N2NET_INIT,ALL')
+    expect(g.stream.cansend).to.equal(true)
+    g.banner()
+    g.configure()
+    expect(g.commands.at(-1)).to.equal('TX_LIST')
+    g.line('NAK,ALREADY_INITIALISED')
+    expect(g.commands.filter((c) => c === 'N2NET_RESET')).to.have.length(1)
+    expect(g.errors).to.have.length(1)
+    expect(g.stream.cansend).to.equal(false)
+    g.stream.end()
+  })
 })

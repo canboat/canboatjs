@@ -531,6 +531,21 @@ can't be set, every PGN is read, with a warning, and the status says
 - `Venus` - Victron Venus OS interface
 - `serial` - Actisense NGT-1 serial interface
 
+#### NavLink2 setup
+
+`iKonvert` with `tcp: true` does not factory reset the gateway by default.
+If the gateway rejects `TX_LIST` with `ALREADY_INITIALISED`, setup stops
+and reports a provider error.
+
+**A [factory reset](https://github.com/digitalyacht/iKonvert/wiki/4.-Serial-Protocol#44-factory-reset-sentence)
+clears gateway settings and both TX and RX lists.** Only if you intend to
+erase those settings, pass `allowFactoryReset: true` for that stream.
+It permits one reset on that specific rejection. After acknowledgement
+the stream reapplies raw mode, the transmit limit and its transmit list.
+It cannot restore other settings. Permission expires on successful setup,
+a command retry or the first reset attempt. Do not leave the option enabled
+on reconnect.
+
 ### Utility Functions
 
 ```javascript
