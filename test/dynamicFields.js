@@ -144,6 +144,19 @@ describe('dynamic field values', () => {
     }
   })
 
+  it('round-trips a bit-field record wider than its key', () => {
+    // 130846 Wind mode (8 bits) in a 2-byte record: bit 9 is past the key's
+    // width but inside the record's, so the decoder gives it and the
+    // encoder takes it back.
+    const line =
+      '2024-01-01T00:00:01.000Z,3,130846,2,255,13,41,9f,ff,ff,01,ff,1c,09,00,ff,02,01,02'
+    const pgn = new FromPgn({ useCamel: true }).parseString(line)
+    pgn.fields.value.should.deep.equal(['Apparent', 512])
+    Buffer.from(toPgn(pgn))
+      .toString('hex')
+      .should.equal(line.split(',').slice(6).join(''))
+  })
+
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
     const pgn = new FromPgn({ useCamel: true }).parseString(
       '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
