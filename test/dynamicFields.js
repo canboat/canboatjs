@@ -132,6 +132,16 @@ describe('dynamic field values', () => {
         .should.equal('419fffff01ff158000ff0701000000000040')
     }
     ;(() => toPgn(msg([2 ** 56]))).should.throw(/Invalid bit/)
+    // A mask the width cannot hold is refused, as a number or digits; a
+    // negative one is its two's complement, all ones for -1.
+    for (const v of ['72057594037927937', 2 ** 56 + 2]) {
+      ;(() => toPgn(msg(v))).should.throw(/does not fit 56 bits/)
+    }
+    for (const v of [-1, '-1']) {
+      Buffer.from(toPgn(msg(v)))
+        .toString('hex')
+        .should.equal('419fffff01ff158000ff07ffffffffffffff')
+    }
   })
 
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {

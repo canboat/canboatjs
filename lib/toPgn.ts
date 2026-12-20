@@ -661,21 +661,25 @@ function writeField(
           bs.byteIndex += buf.length
         } else if (
           bitLength > 32 &&
-          _.isString(value) &&
-          /^-?\d+$/.test(value)
+          (_.isString(value) ? /^-?\d+$/.test(value) : Number.isInteger(value))
         ) {
-          // A count given as its digits, past what a number holds exactly
-          // (a wide bitmask): split it without going through a double.
+          // bit-buffer keeps 32 bits of a value it shifts: write a 40- or
+          // 56-bit value as its low 32 bits, then the rest, exactly (a wide
+          // bitmask may be given as its digits). A negative one is its
+          // two's complement; one the width cannot hold is refused.
           let big = BigInt(value)
+          const span = 1n << BigInt(bitLength)
+          if (big < -(span >> 1n) || big >= span) {
+            throw new Error(
+              `Value ${value} of ${field.Name} does not fit ${bitLength} bits`
+            )
+          }
           if (big < 0n) {
-            big += 1n << BigInt(bitLength)
+            big += span
           }
           bs.writeUint32(Number(big & 0xffffffffn))
           bs.writeBits(Number(big >> 32n), bitLength - 32)
         } else if (bitLength > 32) {
-          // bit-buffer keeps 32 bits of a value it shifts: write a 40- or
-          // 56-bit value as its low 32 bits, then the rest. A negative one
-          // is its two's complement.
           const raw = value < 0 ? value + 2 ** bitLength : value
           const high = Math.floor(raw / 2 ** 32)
           bs.writeUint32(raw - high * 2 ** 32)
@@ -1164,8 +1168,8 @@ function dynamicLookupValue(data: any, fields: Field[], value: string) {
  * decoder gives it (["Auto", 8, 16]: a named bit by its name, an unnamed
  * one by its value), goes on the wire as the bitmask: a number where one
  * holds it exactly, else its digits, which the 64-bit writer takes exactly.
- * A bit is refused when the key has no such bit or the value's width
- * (bitLength) cannot hold it; a bit given twice is set once.
+ * A bit is refused when the value's width (bitLength, else the key's)
+ * cannot hold it; a bit given twice is set once.
  */
 function dynamicBitValue(
   data: any,
@@ -1178,7 +1182,8 @@ function dynamicBitValue(
   if (entry?.FieldType !== 'BITLOOKUP') {
     throw new Error(`Invalid value for key ${key}: ${JSON.stringify(value)}`)
   }
-  const width = Math.min(Number(entry.Bits ?? 64), bitLength ?? 64)
+  // The record's own width when it has one, as the decoder reads it.
+  const width = bitLength ?? Number(entry.Bits ?? 64)
   let mask = 0n
   for (const bit of value) {
     let index: number | undefined
