@@ -644,6 +644,15 @@ function writeField(
           // is its two's complement; one the width cannot hold is refused.
           let big = BigInt(value)
           const span = 1n << BigInt(bitLength)
+          if (
+            (field as any).UnknownValue !== undefined &&
+            value === (field as any).UnknownValue &&
+            big >= span - 1n
+          ) {
+            // Not available, as checkRange lets through: all ones (a 64-bit
+            // 2 ** 64 - 1 is the number 2 ** 64).
+            big = span - 1n
+          }
           if (big < -(span >> 1n) || big >= span) {
             throw new Error(
               `Value ${value} of ${field.Name} does not fit ${bitLength} bits`
