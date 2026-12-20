@@ -88,6 +88,45 @@ describe('dynamic field values', () => {
       .fields.value.should.equal(0x1c)
   })
 
+  it('keeps every bit of a 64-bit bit-field value, with and without names', () => {
+    // Key 32789, Alert bits (64 bits): bits 0 and 56, past what a number
+    // holds exactly, so without names the mask is given as its digits.
+    const line =
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,18,41,9f,ff,ff,01,ff,15,80,00,01,01,00,00,00,00,00,00,01'
+    const bytes = line.split(',').slice(6).join('')
+    const named = new FromPgn({ useCamel: true }).parseString(line)
+    named.fields.value.should.deep.equal([
+      'No GPS fix',
+      'Wind sensor battery low'
+    ])
+    Buffer.from(toPgn(named)).toString('hex').should.equal(bytes)
+    const mask = new FromPgn({
+      useCamel: true,
+      resolveEnums: false
+    }).parseString(line)
+    mask.fields.value.should.equal('72057594037927937')
+    Buffer.from(toPgn(mask)).toString('hex').should.equal(bytes)
+  })
+
+  it('sets a bit given twice once, and refuses a value that is not a bit', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    for (const v of [
+      [1, 1],
+      ['Apparent', 1]
+    ]) {
+      pgn.fields.value = v
+      Buffer.from(toPgn(pgn))
+        .toString('hex')
+        .should.equal('419fffff01ff1c09000101')
+    }
+    pgn.fields.value = [3]
+    ;(() => toPgn(pgn)).should.throw(/Invalid bit/)
+    pgn.fields.value = [256]
+    ;(() => toPgn(pgn)).should.throw(/Invalid bit/)
+  })
+
   it('refuses a bit-field bit it has no name for', () => {
     const pgn = new FromPgn({ useCamel: true }).parseString(
       '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'

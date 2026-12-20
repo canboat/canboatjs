@@ -495,7 +495,7 @@ function writeField(
       if (bytes !== undefined) {
         value = bytes
       } else if (Array.isArray(value)) {
-        value = dynamicBitValue(record, fields, value)
+        value = dynamicBitValue(record, fields, value, bitLength)
       } else if (_.isString(value)) {
         value = dynamicLookupValue(record, fields, value)
         if (_.isString(value)) {
@@ -1149,30 +1149,40 @@ function dynamicLookupValue(data: any, fields: Field[], value: string) {
 /**
  * A DYNAMIC_FIELD_VALUE given as the set bits of a BITLOOKUP key, as the
  * decoder gives it (["Auto", 8, 16]: a named bit by its name, an unnamed
- * one by its value), goes on the wire as the bitmask.
+ * one by its value), goes on the wire as the bitmask: a number where one
+ * holds it exactly, else its digits, which the 64-bit writer takes exactly.
+ * A bit is refused when the key has no such bit or the value's width
+ * (bitLength) cannot hold it; a bit given twice is set once.
  */
-function dynamicBitValue(data: any, fields: Field[], value: any[]) {
+function dynamicBitValue(
+  data: any,
+  fields: Field[],
+  value: any[],
+  bitLength: number | undefined
+) {
   const entry = dynamicKeyEntry(data, fields)
+  const key = data['Key'] ?? data['key']
   if (entry?.FieldType !== 'BITLOOKUP') {
-    const key = data['Key'] ?? data['key']
     throw new Error(`Invalid value for key ${key}: ${JSON.stringify(value)}`)
   }
-  const bits = Number(entry.Bits ?? 32)
-  let mask = 0
+  const width = Math.min(Number(entry.Bits ?? 64), bitLength ?? 64)
+  let mask = 0n
   for (const bit of value) {
     let index: number | undefined
     if (typeof bit === 'number') {
-      index = Number.isInteger(bit) && bit > 0 ? Math.log2(bit) : undefined
+      const log = Number.isInteger(bit) && bit > 0 ? Math.log2(bit) : NaN
+      index = Number.isInteger(log) && 2 ** log === bit ? log : undefined
     } else if (entry.LookupBitEnumeration !== undefined) {
       index = getBitEnumerationValue(entry.LookupBitEnumeration, bit)
     }
-    if (index === undefined || !Number.isInteger(index) || index >= bits) {
-      const key = data['Key'] ?? data['key']
+    if (index === undefined || index < 0 || index >= width) {
       throw new Error(`Invalid bit for key ${key}: '${bit}'`)
     }
-    mask += 2 ** index
+    mask |= 1n << BigInt(index)
   }
-  return mask
+  return mask <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number(mask)
+    : mask.toString()
 }
 
 type DynamicKeyEntry = {
