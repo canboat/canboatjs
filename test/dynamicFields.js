@@ -157,6 +157,33 @@ describe('dynamic field values', () => {
       .should.equal(line.split(',').slice(6).join(''))
   })
 
+  it('writes a bit-field value of any width exactly, and refuses one too wide', () => {
+    const msg = (length, value) => ({
+      pgn: 130846,
+      prio: 3,
+      src: 2,
+      dst: 255,
+      fields: {
+        manufacturerCode: 'Simrad',
+        industryCode: 'Marine Industry',
+        address: 255,
+        networkGroup: 1,
+        key: 'Wind mode',
+        length,
+        value
+      }
+    })
+    const hex = (length, value) =>
+      Buffer.from(toPgn(msg(length, value)))
+        .toString('hex')
+        .slice(20)
+    // 6 bytes: bit 47 fits, 2 ** 48 does not.
+    hex(6, 2 ** 47).should.equal('06000000000080')
+    ;(() => toPgn(msg(6, 2 ** 48))).should.throw(/does not fit 48 bits/)
+    // 9 bytes: bit 64 is past 64 bits, still written.
+    hex(9, [1, 2 ** 64]).should.equal('09010000000000000001')
+  })
+
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
     const pgn = new FromPgn({ useCamel: true }).parseString(
       '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'

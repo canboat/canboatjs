@@ -634,6 +634,29 @@ function writeField(
           } else {
             bs.writeUint32(value)
           }
+        } else if (
+          (bitLength === 24 || bitLength > 32) &&
+          (_.isString(value) ? /^-?\d+$/.test(value) : Number.isInteger(value))
+        ) {
+          // An integer, or its digits (a wide bitmask past what a number
+          // holds exactly), written exactly in chunks of at most 32 bits:
+          // bit-buffer keeps 32 bits of a value it shifts. A negative one
+          // is its two's complement; one the width cannot hold is refused.
+          let big = BigInt(value)
+          const span = 1n << BigInt(bitLength)
+          if (big < -(span >> 1n) || big >= span) {
+            throw new Error(
+              `Value ${value} of ${field.Name} does not fit ${bitLength} bits`
+            )
+          }
+          if (big < 0n) {
+            big += span
+          }
+          for (let left = bitLength; left > 0; left -= 32) {
+            const n = Math.min(left, 32)
+            bs.writeBits(Number(big & ((1n << BigInt(n)) - 1n)), n)
+            big >>= BigInt(n)
+          }
         } else if (bitLength === 48 || bitLength == 24) {
           let count = bitLength / 8
           let val = value
@@ -659,26 +682,6 @@ function writeField(
           const buf = num.toBuffer()
           buf.copy(bs.view.buffer, bs.byteIndex)
           bs.byteIndex += buf.length
-        } else if (
-          bitLength > 32 &&
-          (_.isString(value) ? /^-?\d+$/.test(value) : Number.isInteger(value))
-        ) {
-          // bit-buffer keeps 32 bits of a value it shifts: write a 40- or
-          // 56-bit value as its low 32 bits, then the rest, exactly (a wide
-          // bitmask may be given as its digits). A negative one is its
-          // two's complement; one the width cannot hold is refused.
-          let big = BigInt(value)
-          const span = 1n << BigInt(bitLength)
-          if (big < -(span >> 1n) || big >= span) {
-            throw new Error(
-              `Value ${value} of ${field.Name} does not fit ${bitLength} bits`
-            )
-          }
-          if (big < 0n) {
-            big += span
-          }
-          bs.writeUint32(Number(big & 0xffffffffn))
-          bs.writeBits(Number(big >> 32n), bitLength - 32)
         } else if (bitLength > 32) {
           const raw = value < 0 ? value + 2 ** bitLength : value
           const high = Math.floor(raw / 2 ** 32)
