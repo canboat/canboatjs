@@ -23,6 +23,7 @@ import {
   getFieldTypeEnumerationValue,
   getFieldTypeEnumeration,
   getBitEnumerationName,
+  getBitEnumerationValue,
   findFallBackPGN
 } from '@canboat/ts-pgns'
 import { parameterField, repeatingSets, targetDefinition } from './fromPgn'
@@ -493,6 +494,8 @@ function writeField(
       const bytes = keyless ? hexBytes(value) : undefined
       if (bytes !== undefined) {
         value = bytes
+      } else if (Array.isArray(value)) {
+        value = dynamicBitValue(record, fields, value)
       } else if (_.isString(value)) {
         value = dynamicLookupValue(record, fields, value)
         if (_.isString(value)) {
@@ -1143,6 +1146,35 @@ function dynamicLookupValue(data: any, fields: Field[], value: string) {
   return getEnumerationValue(entry.LookupEnumeration, value) ?? value
 }
 
+/**
+ * A DYNAMIC_FIELD_VALUE given as the set bits of a BITLOOKUP key, as the
+ * decoder gives it (["Auto", 8, 16]: a named bit by its name, an unnamed
+ * one by its value), goes on the wire as the bitmask.
+ */
+function dynamicBitValue(data: any, fields: Field[], value: any[]) {
+  const entry = dynamicKeyEntry(data, fields)
+  if (entry?.FieldType !== 'BITLOOKUP') {
+    const key = data['Key'] ?? data['key']
+    throw new Error(`Invalid value for key ${key}: ${JSON.stringify(value)}`)
+  }
+  const bits = Number(entry.Bits ?? 32)
+  let mask = 0
+  for (const bit of value) {
+    let index: number | undefined
+    if (typeof bit === 'number') {
+      index = Number.isInteger(bit) && bit > 0 ? Math.log2(bit) : undefined
+    } else if (entry.LookupBitEnumeration !== undefined) {
+      index = getBitEnumerationValue(entry.LookupBitEnumeration, bit)
+    }
+    if (index === undefined || !Number.isInteger(index) || index >= bits) {
+      const key = data['Key'] ?? data['key']
+      throw new Error(`Invalid bit for key ${key}: '${bit}'`)
+    }
+    mask += 2 ** index
+  }
+  return mask
+}
+
 type DynamicKeyEntry = {
   value: number
   FieldType?: string
@@ -1150,6 +1182,7 @@ type DynamicKeyEntry = {
   Resolution?: number
   Unit?: string
   LookupEnumeration?: string
+  LookupBitEnumeration?: string
 }
 
 /**

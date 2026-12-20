@@ -2827,6 +2827,10 @@ function readDynamicFieldValue(pgn: PGN, options: any, bs: BitStream): any {
   if (type === 'BITLOOKUP') {
     // As a BITLOOKUP field: each set bit by its name, an unnamed one as its
     // value (canboat's decode_dynamic_field_value, canboat/canboat#1262).
+    // Without enum names the value is the bitmask.
+    if (!(_.isUndefined(options.resolveEnums) || options.resolveEnums)) {
+      return readDynamicBits(bs, bits, false)
+    }
     const value: (string | number)[] = []
     for (let i = 0; i < bits; i++) {
       if (bs.readBits(1, false)) {

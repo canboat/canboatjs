@@ -69,6 +69,33 @@ describe('dynamic field values', () => {
     decode(line('1c')).value.should.deep.equal(['Auto', 8, 16])
   })
 
+  it('encodes a decoded bit-field value back to the same bits', () => {
+    const line = (v) =>
+      `2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,${v}`
+    for (const v of ['01', '1c']) {
+      const pgn = new FromPgn({ useCamel: true }).parseString(line(v))
+      Buffer.from(toPgn(pgn))
+        .toString('hex')
+        .should.equal(line(v).split(',').slice(6).join(''))
+    }
+  })
+
+  it('gives a bit-field value as its bitmask without enum names', () => {
+    new FromPgn({ useCamel: true, resolveEnums: false })
+      .parseString(
+        '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,1c'
+      )
+      .fields.value.should.equal(0x1c)
+  })
+
+  it('refuses a bit-field bit it has no name for', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    pgn.fields.value = ['Sideways']
+    ;(() => toPgn(pgn)).should.throw(/Invalid bit/)
+  })
+
   it('takes the record header off a length that counts it', () => {
     // Navico object dump records (not Section 10, which canboat 10 reads as
     // the settings dump): length 5 is a class byte, a 16-bit data
