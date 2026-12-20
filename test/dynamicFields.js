@@ -108,6 +108,32 @@ describe('dynamic field values', () => {
     Buffer.from(toPgn(mask)).toString('hex').should.equal(bytes)
   })
 
+  it('keeps every bit of a 56-bit bit-field value', () => {
+    // 130846 takes the value's width from its length: 7 bytes of Alert
+    // bits, bits 0 and 54, past what a number holds exactly.
+    const msg = (value) => ({
+      pgn: 130846,
+      prio: 3,
+      src: 2,
+      dst: 255,
+      fields: {
+        manufacturerCode: 'Simrad',
+        industryCode: 'Marine Industry',
+        address: 255,
+        networkGroup: 1,
+        key: 'Alert bits',
+        length: 7,
+        value
+      }
+    })
+    for (const v of [[1, 2 ** 54], '18014398509481985']) {
+      Buffer.from(toPgn(msg(v)))
+        .toString('hex')
+        .should.equal('419fffff01ff158000ff0701000000000040')
+    }
+    ;(() => toPgn(msg([2 ** 56]))).should.throw(/Invalid bit/)
+  })
+
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
     const pgn = new FromPgn({ useCamel: true }).parseString(
       '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'

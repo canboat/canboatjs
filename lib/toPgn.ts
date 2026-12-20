@@ -659,6 +659,19 @@ function writeField(
           const buf = num.toBuffer()
           buf.copy(bs.view.buffer, bs.byteIndex)
           bs.byteIndex += buf.length
+        } else if (
+          bitLength > 32 &&
+          _.isString(value) &&
+          /^-?\d+$/.test(value)
+        ) {
+          // A count given as its digits, past what a number holds exactly
+          // (a wide bitmask): split it without going through a double.
+          let big = BigInt(value)
+          if (big < 0n) {
+            big += 1n << BigInt(bitLength)
+          }
+          bs.writeUint32(Number(big & 0xffffffffn))
+          bs.writeBits(Number(big >> 32n), bitLength - 32)
         } else if (bitLength > 32) {
           // bit-buffer keeps 32 bits of a value it shifts: write a 40- or
           // 56-bit value as its low 32 bits, then the rest. A negative one
