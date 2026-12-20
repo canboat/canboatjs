@@ -59,6 +59,16 @@ describe('dynamic field values', () => {
     fields.value.should.equal('2D 7D 10 14')
   })
 
+  it('decodes a bit-field value into its named bits', () => {
+    // Key 2332, Wind mode (BITLOOKUP SIMNET_AP_WIND_MODE), as canboat prints
+    // it: 0x01 is Apparent; in 0x1c bit 2 is Auto and bits 3 and 4 have no
+    // name, so they are given as their values.
+    const line = (v) =>
+      `2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,${v}`
+    decode(line('01')).value.should.deep.equal(['Apparent'])
+    decode(line('1c')).value.should.deep.equal(['Auto', 8, 16])
+  })
+
   it('takes the record header off a length that counts it', () => {
     // Navico object dump records (not Section 10, which canboat 10 reads as
     // the settings dump): length 5 is a class byte, a 16-bit data

@@ -2688,6 +2688,7 @@ type DynamicFieldType = {
   Resolution?: number
   Unit?: string
   LookupEnumeration?: string
+  LookupBitEnumeration?: string
 }
 
 type DynamicFieldContext = {
@@ -2822,6 +2823,21 @@ function readDynamicFieldValue(pgn: PGN, options: any, bs: BitStream): any {
     return _.isUndefined(options.resolveEnums) || options.resolveEnums
       ? name
       : raw
+  }
+  if (type === 'BITLOOKUP') {
+    // As a BITLOOKUP field: each set bit by its name, an unnamed one as its
+    // value (canboat's decode_dynamic_field_value, canboat/canboat#1262).
+    const value: (string | number)[] = []
+    for (let i = 0; i < bits; i++) {
+      if (bs.readBits(1, false)) {
+        value.push(
+          (entry.LookupBitEnumeration !== undefined
+            ? getBitEnumerationName(entry.LookupBitEnumeration, i)
+            : undefined) ?? 2 ** i
+        )
+      }
+    }
+    return value
   }
   if (type === 'DURATION' || type === 'TIME') {
     const signed =
