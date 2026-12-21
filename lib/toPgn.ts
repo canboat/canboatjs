@@ -527,7 +527,11 @@ function writeField(
       ) {
         // As for a list of bits: a mask is a whole number that fits the
         // width; the writer then takes it exactly at any width.
-        const text = String(value)
+        // A whole number from 1e21 up prints as "1e+21": take its digits.
+        const text =
+          typeof value === 'number' && Number.isInteger(value)
+            ? BigInt(value).toString()
+            : String(value)
         if (!/^\d+$/.test(text) || BigInt(text) >= 1n << BigInt(bitLength)) {
           const key = record['Key'] ?? record['key']
           throw new Error(
@@ -552,7 +556,20 @@ function writeField(
 
     if (
       (field.FieldType == 'NUMBER' || field.FieldType === 'FLOAT') &&
-      _.isString(value)
+      _.isString(value) &&
+      !(
+        // A wide count given as its digits, past what a number holds
+        // exactly, with nothing to scale: the integer writer takes the
+        // digits as they are.
+        field.FieldType === 'NUMBER' &&
+        bitLength !== undefined &&
+        (bitLength === 24 || bitLength > 32) &&
+        /^-?\d+$/.test(value) &&
+        !Number.isSafeInteger(Number(value)) &&
+        (field.Resolution === undefined || field.Resolution === 1) &&
+        !field.Offset &&
+        siConversion(field.Unit, (field as any).PhysicalQuantity) === undefined
+      )
     ) {
       value = Number(value)
     }
@@ -672,14 +689,16 @@ function writeField(
           // is its two's complement; one the width cannot hold is refused.
           let big = BigInt(value)
           const span = 1n << BigInt(bitLength)
+          // Not available, as checkRange lets through: the top of the
+          // range, all ones (signed: all ones but the sign bit). A 64-bit
+          // 2 ** 64 - 1 is the number 2 ** 64, so it is matched from there up.
+          const top = signed ? (span >> 1n) - 1n : span - 1n
           if (
             (field as any).UnknownValue !== undefined &&
             value === (field as any).UnknownValue &&
-            big >= span - 1n
+            big >= top
           ) {
-            // Not available, as checkRange lets through: all ones (a 64-bit
-            // 2 ** 64 - 1 is the number 2 ** 64).
-            big = span - 1n
+            big = top
           }
           if (big < -(span >> 1n) || big >= span) {
             throw new Error(

@@ -224,6 +224,29 @@ describe('dynamic field values', () => {
     ;(() => toPgn(msg(6, 2 ** 48))).should.throw(/does not fit 48 bits/)
     // 9 bytes: bit 64 is past 64 bits, still written.
     hex(9, [1, 2 ** 64]).should.equal('09010000000000000001')
+    // A whole number from 1e21 up, which prints as 1e+21, is a mask too.
+    hex(9, 1e21).should.equal('090000a0dec5adc93536')
+  })
+
+  it('writes a wide count given as its digits exactly', () => {
+    // 130833 Memory Capacity, a 64-bit count: 2 ** 53 + 1 as a number
+    // would round to 2 ** 53.
+    Buffer.from(
+      toPgn({
+        pgn: 130833,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Maretron',
+          industryCode: 'Marine Industry',
+          memoryCapacity: '9007199254740993',
+          memoryUsed: 1
+        }
+      })
+    )
+      .toString('hex')
+      .should.equal('8998ff01000000000020000100000000000000')
   })
 
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
