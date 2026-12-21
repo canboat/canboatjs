@@ -319,6 +319,14 @@ type AppSubscription = {
  * transport), remembering it so that unsubscribeApp can take it off again:
  * a transport that ends, or reconnects, must not leave its handlers on the
  * shared app (#431).
+ *
+ * The handler runs inside the emitter's `app.emit()`, so whatever it throws
+ * would land in the code that emitted the event: a plugin sending a PGN
+ * whose value doesn't fit its field (toPgn throws since 4.0.0-beta.8) would
+ * crash, taking the server down when it sends from a timer, and the other
+ * outputs listening on the same event would not get the PGN. So a throw is
+ * caught here and reported against this transport; the other outputs still
+ * get the PGN (#604).
  */
 export function subscribeApp(
   owner: any,
@@ -326,9 +334,41 @@ export function subscribeApp(
   event: string,
   handler: (...args: any[]) => void
 ) {
-  app.on(event, handler)
+  const guarded = (...args: any[]) => {
+    try {
+      handler(...args)
+    } catch (err: unknown) {
+      reportSendError(owner, app, event, args[0], err)
+    }
+  }
+  app.on(event, guarded)
   const subscriptions: AppSubscription[] = (owner.appSubscriptions ??= [])
-  subscriptions.push({ app, event, handler })
+  subscriptions.push({ app, event, handler: guarded })
+}
+
+function reportSendError(
+  owner: any,
+  app: any,
+  event: string,
+  msg: any,
+  err: unknown
+) {
+  const reason = err instanceof Error ? err.message : String(err)
+  const what =
+    msg !== null &&
+    typeof msg === 'object' &&
+    (typeof msg.pgn === 'number' || typeof msg.pgn === 'string')
+      ? `outbound PGN ${msg.pgn}`
+      : `${event} message`
+  // "error sending", not "not sent": the handler may have handed the
+  // frames on before the throw (an observer of connectionwrite, say).
+  const text = `error sending ${what}: ${reason}`
+  const providerId = owner?.options?.providerId ?? owner?.providerId
+  if (typeof app?.setProviderError === 'function' && providerId !== undefined) {
+    app.setProviderError(providerId, text)
+  } else {
+    console.error(text)
+  }
 }
 
 /** Take every handler subscribeApp added for `owner` off the app. */
