@@ -526,17 +526,16 @@ function writeField(
         dynamicKeyEntry(record, fields)?.FieldType === 'BITLOOKUP'
       ) {
         // As for a list of bits: a mask is a whole number that fits the
-        // width, and only the 64-bit writer takes one past 2^53 exactly;
-        // any other width would round it and lose bits.
-        const text = String(value)
-        if (
-          !/^\d+$/.test(text) ||
-          BigInt(text) >= 1n << BigInt(bitLength) ||
-          (bitLength !== 64 && !Number.isSafeInteger(Number(text)))
-        ) {
+        // width; the writer then takes it exactly at any width.
+        // A whole number from 1e21 up prints as "1e+21": take its digits.
+        const text =
+          typeof value === 'number' && Number.isInteger(value)
+            ? BigInt(value).toString()
+            : String(value)
+        if (!/^\d+$/.test(text) || BigInt(text) >= 1n << BigInt(bitLength)) {
           const key = record['Key'] ?? record['key']
           throw new Error(
-            `Bitmask ${value} for key ${key} cannot be written exactly in ${bitLength} bits`
+            `Bitmask ${value} for key ${key} does not fit ${bitLength} bits`
           )
         }
       }
@@ -557,7 +556,20 @@ function writeField(
 
     if (
       (field.FieldType == 'NUMBER' || field.FieldType === 'FLOAT') &&
-      _.isString(value)
+      _.isString(value) &&
+      !(
+        // A wide count given as its digits, past what a number holds
+        // exactly, with nothing to scale: the integer writer takes the
+        // digits as they are.
+        field.FieldType === 'NUMBER' &&
+        bitLength !== undefined &&
+        (bitLength === 24 || bitLength > 32) &&
+        /^-?\d+$/.test(value) &&
+        !Number.isSafeInteger(Number(value)) &&
+        (field.Resolution === undefined || field.Resolution === 1) &&
+        !field.Offset &&
+        siConversion(field.Unit, (field as any).PhysicalQuantity) === undefined
+      )
     ) {
       value = Number(value)
     }
@@ -606,6 +618,14 @@ function writeField(
       // A 64-bit count worked out in decimal (decimalCount) is checked
       // against bounds worked out the same way; its digits are written.
       checkDecimalRange(field, given, value)
+    } else if (
+      field.FieldType === 'NUMBER' &&
+      typeof value === 'string' &&
+      value === given
+    ) {
+      // A wide count given as its digits, kept as digits: checked against
+      // the field's range and signedness exactly.
+      checkDecimalRange(field, Number(value), value)
     }
 
     if (field.FieldType && fieldTypeWriters[field.FieldType]) {
@@ -667,6 +687,40 @@ function writeField(
           } else {
             bs.writeUint32(value)
           }
+        } else if (
+          (bitLength === 24 || bitLength > 32) &&
+          (_.isString(value) ? /^-?\d+$/.test(value) : Number.isInteger(value))
+        ) {
+          // An integer, or its digits (a wide bitmask past what a number
+          // holds exactly), written exactly in chunks of at most 32 bits:
+          // bit-buffer keeps 32 bits of a value it shifts. A negative one
+          // is its two's complement; one the width cannot hold is refused.
+          let big = BigInt(value)
+          const span = 1n << BigInt(bitLength)
+          // Not available, as checkRange lets through: the top of the
+          // range, all ones (signed: all ones but the sign bit). A 64-bit
+          // 2 ** 64 - 1 is the number 2 ** 64, so it is matched from there up.
+          const top = signed ? (span >> 1n) - 1n : span - 1n
+          if (
+            (field as any).UnknownValue !== undefined &&
+            value === (field as any).UnknownValue &&
+            big >= top
+          ) {
+            big = top
+          }
+          if (big < -(span >> 1n) || big >= span) {
+            throw new Error(
+              `Value ${value} of ${field.Name} does not fit ${bitLength} bits`
+            )
+          }
+          if (big < 0n) {
+            big += span
+          }
+          for (let left = bitLength; left > 0; left -= 32) {
+            const n = Math.min(left, 32)
+            bs.writeBits(Number(big & ((1n << BigInt(n)) - 1n)), n)
+            big >>= BigInt(n)
+          }
         } else if (bitLength === 48 || bitLength == 24) {
           let count = bitLength / 8
           let val = value
@@ -693,9 +747,6 @@ function writeField(
           buf.copy(bs.view.buffer, bs.byteIndex)
           bs.byteIndex += buf.length
         } else if (bitLength > 32) {
-          // bit-buffer keeps 32 bits of a value it shifts: write a 40- or
-          // 56-bit value as its low 32 bits, then the rest. A negative one
-          // is its two's complement.
           const raw = value < 0 ? value + 2 ** bitLength : value
           const high = Math.floor(raw / 2 ** 32)
           bs.writeUint32(raw - high * 2 ** 32)
@@ -828,6 +879,11 @@ function checkDecimalRange(field: Field, given: number, digits: string) {
   const bound = (v: unknown) => {
     if (v === undefined) {
       return undefined
+    }
+    // An unscaled whole bound is exact as it is, past decimalCount's
+    // 15 digits too.
+    if (resolution === 1 && Number.isInteger(Number(v))) {
+      return BigInt(Number(v))
     }
     const d = decimalCount(Number(v), resolution)
     return d === undefined ? undefined : BigInt(d)
@@ -1183,8 +1239,7 @@ function dynamicLookupValue(data: any, fields: Field[], value: string) {
  * A DYNAMIC_FIELD_VALUE given as the set bits of a BITLOOKUP key, as the
  * decoder gives it (["Auto", 8, 16]: a named bit by its name, an unnamed
  * one by its value), goes on the wire as the bitmask: a number where one
- * holds it exactly, else (64 bits only) its digits, which the 64-bit
- * writer takes exactly.
+ * holds it exactly, else its digits, which the 64-bit writer takes exactly.
  * A bit is refused when the value's width (bitLength, else the key's)
  * cannot hold it; a bit given twice is set once.
  */
@@ -1215,17 +1270,9 @@ function dynamicBitValue(
     }
     mask |= 1n << BigInt(index)
   }
-  if (mask <= BigInt(Number.MAX_SAFE_INTEGER)) {
-    return Number(mask)
-  }
-  // Only the 64-bit writer takes digits exactly; any other width would
-  // round the mask and lose bits.
-  if (width !== 64) {
-    throw new Error(
-      `Bits ${JSON.stringify(value)} for key ${key} cannot be written exactly in ${width} bits`
-    )
-  }
-  return mask.toString()
+  return mask <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number(mask)
+    : mask.toString()
 }
 
 type DynamicKeyEntry = {
