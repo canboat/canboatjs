@@ -340,7 +340,17 @@ export function subscribeApp(
     try {
       handler(...args)
     } catch (err: unknown) {
-      reportSendError(owner, event, args[0], err)
+      try {
+        reportSendError(owner, event, args[0], err)
+      } catch {
+        // Reporting is best-effort: a thrown value whose text can't be
+        // made must not escape either.
+        try {
+          console.error(`error sending ${event} message`)
+        } catch {
+          // nothing more to do
+        }
+      }
     }
   }
   app.on(event, guarded)
@@ -368,17 +378,31 @@ function reportSendError(owner: any, event: string, msg: any, err: unknown) {
   // frames on before the throw (an observer of connectionwrite, say).
   const text = `${providerId !== undefined ? `${providerId}: ` : ''}error sending ${what}: ${reason}`
 
+  // The encoder puts the rejected value in its message, so a plugin sending
+  // ever-changing bad values would make every text new: throttle on the
+  // text with its numbers taken out, and log the text itself.
+  const key = text.replace(/-?\d+(\.\d+)?(e[+-]?\d+)?/gi, '#')
   const now = Date.now()
-  const seen = sendErrorsSeen.get(text)
+  const seen = sendErrorsSeen.get(key)
   if (seen !== undefined && now - seen.last < SEND_ERROR_INTERVAL_MS) {
     seen.suppressed++
     return
   }
   if (seen === undefined && sendErrorsSeen.size >= SEND_ERROR_MAX_KEYS) {
-    sendErrorsSeen.clear()
+    // Drop the records whose minute is over; if that frees nothing, drop
+    // the oldest one, not every active throttle.
+    for (const [k, v] of sendErrorsSeen) {
+      if (now - v.last >= SEND_ERROR_INTERVAL_MS && v.suppressed === 0) {
+        sendErrorsSeen.delete(k)
+      }
+    }
+    if (sendErrorsSeen.size >= SEND_ERROR_MAX_KEYS) {
+      sendErrorsSeen.delete(sendErrorsSeen.keys().next().value as string)
+    }
   }
   const suppressed = seen?.suppressed ?? 0
-  sendErrorsSeen.set(text, { last: now, suppressed: 0 })
+  sendErrorsSeen.delete(key) // re-insert: the Map's order is oldest first
+  sendErrorsSeen.set(key, { last: now, suppressed: 0 })
   console.error(
     suppressed > 0 ? `${text} (${suppressed} more since last logged)` : text
   )

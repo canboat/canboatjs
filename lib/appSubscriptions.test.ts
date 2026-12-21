@@ -147,6 +147,54 @@ describe('a handler that throws', () => {
     ])
   })
 
+  test('errors that differ only in the rejected value share one throttle', () => {
+    const app = new EventEmitter()
+    let v = 7
+    subscribeApp({}, app, 'nmea2000JsonOut', () => {
+      throw new Error(`value ${v++} is outside its range 0 to 6.28`)
+    })
+    for (let i = 0; i < 3; i++) app.emit('nmea2000JsonOut', badHeading)
+    expect(log.mock.calls).toEqual([
+      [
+        'error sending outbound PGN 127250: value 7 is outside its range 0 to 6.28'
+      ]
+    ])
+  })
+
+  test('a full throttle table drops expired errors, not active ones', () => {
+    jest.useFakeTimers()
+    const app = new EventEmitter()
+    let reason = ''
+    subscribeApp({}, app, 'nmea2000out', () => {
+      throw new Error(reason)
+    })
+    for (let i = 1; i < 1000; i++) {
+      reason = 'b'.repeat(i) // 999 errors whose minute will be over
+      app.emit('nmea2000out', 'x')
+    }
+    jest.advanceTimersByTime(61 * 1000)
+    reason = 'a'
+    app.emit('nmea2000out', 'x') // 'a' logged, throttled from now on
+    reason = 'c'
+    app.emit('nmea2000out', 'x') // the table is full: room is made
+    log.mockClear()
+    reason = 'a'
+    app.emit('nmea2000out', 'x') // still inside a's minute
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  test('a thrown value that cannot be turned into text does not escape', () => {
+    const app = new EventEmitter()
+    subscribeApp({}, app, 'nmea2000out', () => {
+      throw Object.create(null)
+    })
+    const seen: any[] = []
+    subscribeApp({}, app, 'nmea2000out', (m: any) => seen.push(m))
+    expect(() => app.emit('nmea2000out', 'garbage')).not.toThrow()
+    expect(seen).toEqual(['garbage'])
+    expect(log).toHaveBeenCalledWith('error sending nmea2000out message')
+  })
+
   test('a pgn that cannot be turned into text does not escape', () => {
     const app = new EventEmitter()
     subscribeApp({}, app, 'nmea2000JsonOut', () => {
