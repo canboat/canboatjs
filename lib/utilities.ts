@@ -366,19 +366,32 @@ const SEND_ERROR_MAX_KEYS = 1000
 const sendErrorsSeen = new Map<string, { last: number; suppressed: number }>()
 
 function reportSendError(owner: any, event: string, msg: any, err: unknown) {
+  // Every part is read defensively, so a message or error with a throwing
+  // getter still gets a (throttled) line rather than the bare fallback.
   let reason: string
   try {
-    reason = err instanceof Error ? err.message : String(err)
+    reason = err instanceof Error ? String(err.message) : String(err)
   } catch {
     reason = 'unprintable error' // e.g. Object.create(null)
   }
-  const what =
-    msg !== null &&
-    typeof msg === 'object' &&
-    (typeof msg.pgn === 'number' || typeof msg.pgn === 'string')
-      ? `outbound PGN ${msg.pgn}`
-      : `${event} message`
-  const providerId = owner?.options?.providerId ?? owner?.providerId
+  // One record per line: a plugin-supplied text quoted in the message must
+  // not start lines that lack the provider and PGN.
+  reason = reason.replace(/[\r\n]+/g, ' ')
+  let what = `${event} message`
+  try {
+    const pgn = msg !== null && typeof msg === 'object' ? msg.pgn : undefined
+    if (typeof pgn === 'number' || typeof pgn === 'string') {
+      what = `outbound PGN ${pgn}`
+    }
+  } catch {
+    // a throwing pgn getter: keep the event name
+  }
+  let providerId: unknown
+  try {
+    providerId = owner?.options?.providerId ?? owner?.providerId
+  } catch {
+    providerId = undefined
+  }
   // "error sending", not "not sent": the handler may have handed the
   // frames on before the throw (an observer of connectionwrite, say).
   const text = `${providerId !== undefined ? `${providerId}: ` : ''}error sending ${what}: ${reason}`

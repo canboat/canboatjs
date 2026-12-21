@@ -168,19 +168,47 @@ describe('a handler that throws', () => {
     subscribeApp({}, app, 'nmea2000out', () => {
       throw new Error(reason)
     })
-    for (let i = 1; i < 1000; i++) {
-      reason = 'b'.repeat(i) // 999 errors whose minute will be over
+    const emit = (r: string) => {
+      reason = r
       app.emit('nmea2000out', 'x')
     }
+    emit('old') // the oldest record: it will have 2 left out
+    emit('old')
+    emit('old')
+    for (let i = 1; i < 1000; i++) emit('b'.repeat(i)) // expired, none left out
     jest.advanceTimersByTime(61 * 1000)
-    reason = 'a'
-    app.emit('nmea2000out', 'x') // 'a' logged, throttled from now on
-    reason = 'c'
-    app.emit('nmea2000out', 'x') // the table is full: room is made
+    emit('new') // the table is full: the expired 'b' records make room
     log.mockClear()
-    reason = 'a'
-    app.emit('nmea2000out', 'x') // still inside a's minute
-    expect(log).not.toHaveBeenCalled()
+    emit('old')
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000out message: old (2 more since last logged)']
+    ])
+  })
+
+  test('a reason with line breaks stays on one line', () => {
+    const app = new EventEmitter()
+    subscribeApp({ options: { providerId: 'gw' } }, app, 'nmea2000out', () => {
+      throw new Error('bad name "a\r\nb"')
+    })
+    app.emit('nmea2000out', 'x')
+    expect(log.mock.calls).toEqual([
+      ['gw: error sending nmea2000out message: bad name "a b"']
+    ])
+  })
+
+  test('a throwing pgn getter is still throttled', () => {
+    const app = new EventEmitter()
+    const msg = {
+      get pgn(): number {
+        throw new Error('getter')
+      }
+    }
+    subscribeApp({}, app, 'nmea2000JsonOut', (m: any) => m.pgn)
+    app.emit('nmea2000JsonOut', msg)
+    app.emit('nmea2000JsonOut', msg)
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000JsonOut message: getter']
+    ])
   })
 
   test('a thrown value that cannot be turned into text does not escape', () => {
