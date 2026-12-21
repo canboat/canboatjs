@@ -508,20 +508,20 @@ function writeField(
         value = dynamicScaledValue(record, fields, value)
       }
       if (
-        bitLength !== 64 &&
+        bitLength !== undefined &&
         (_.isString(value) || typeof value === 'number') &&
         dynamicKeyEntry(record, fields)?.FieldType === 'BITLOOKUP'
       ) {
-        // As for a list of bits: a mask must fit the width, and only the
-        // 64-bit writer takes one past 2^53 exactly; any other width would
-        // round it and lose bits.
-        const mask = Number(value)
-        const key = record['Key'] ?? record['key']
+        // As for a list of bits: a mask is a whole number that fits the
+        // width, and only the 64-bit writer takes one past 2^53 exactly;
+        // any other width would round it and lose bits.
+        const text = String(value)
         if (
-          !Number.isSafeInteger(mask) ||
-          mask < 0 ||
-          (bitLength !== undefined && mask >= 2 ** bitLength)
+          !/^\d+$/.test(text) ||
+          BigInt(text) >= 1n << BigInt(bitLength) ||
+          (bitLength !== 64 && !Number.isSafeInteger(Number(text)))
         ) {
+          const key = record['Key'] ?? record['key']
           throw new Error(
             `Bitmask ${value} for key ${key} cannot be written exactly in ${bitLength} bits`
           )

@@ -156,6 +156,20 @@ describe('dynamic field values', () => {
       .should.equal('419fffff01ff1c0900011c')
   })
 
+  it('refuses a 64-bit bit-field mask outside the width', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,18,41,9f,ff,ff,01,ff,15,80,00,01,01,00,00,00,00,00,00,01'
+    )
+    for (const v of [-1, 1.5, 2 ** 64, '18446744073709551616']) {
+      pgn.fields.value = v
+      ;(() => toPgn(pgn)).should.throw(/cannot be written exactly in 64 bits/)
+    }
+    pgn.fields.value = '18446744073709551615'
+    Buffer.from(toPgn(pgn))
+      .toString('hex')
+      .should.equal('419fffff01ff15800001ffffffffffffffff')
+  })
+
   it('refuses such a mask given as its digits too', () => {
     // The same bits as resolveEnums: false gives them.
     ;(() =>
