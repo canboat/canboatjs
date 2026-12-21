@@ -111,7 +111,7 @@ describe('a handler that throws', () => {
     expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
     expect(seen).toEqual([badHeading])
     expect(errors).toEqual([
-      ['gw', 'outbound PGN 127250 not sent: value 7 is outside its range']
+      ['gw', 'error sending outbound PGN 127250: value 7 is outside its range']
     ])
   })
 
@@ -122,7 +122,22 @@ describe('a handler that throws', () => {
       throw new Error('boom')
     })
     expect(() => app.emit('nmea2000out', 'garbage')).not.toThrow()
-    expect(log).toHaveBeenCalledWith('nmea2000out message not sent: boom')
+    expect(log).toHaveBeenCalledWith('error sending nmea2000out message: boom')
+    log.mockRestore()
+  })
+
+  test('a pgn that cannot be turned into text does not escape', () => {
+    const app = new EventEmitter()
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    subscribeApp({}, app, 'nmea2000JsonOut', () => {
+      throw new Error('boom')
+    })
+    expect(() =>
+      app.emit('nmea2000JsonOut', { pgn: Symbol('x'), fields: {} })
+    ).not.toThrow()
+    expect(log).toHaveBeenCalledWith(
+      'error sending nmea2000JsonOut message: boom'
+    )
     log.mockRestore()
   })
 
@@ -144,7 +159,7 @@ describe('a handler that throws', () => {
     expect(written).toEqual([])
     expect(errors).toHaveLength(1)
     expect(errors[0][0]).toBe('ydgw')
-    expect(errors[0][1]).toMatch(/^outbound PGN 127250 not sent: /)
+    expect(errors[0][1]).toMatch(/^error sending outbound PGN 127250: /)
     stream.end()
   })
 })

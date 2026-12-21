@@ -325,8 +325,8 @@ type AppSubscription = {
  * whose value doesn't fit its field (toPgn throws since 4.0.0-beta.8) would
  * crash, taking the server down when it sends from a timer, and the other
  * outputs listening on the same event would not get the PGN. So a throw is
- * caught here and reported against this transport, and the PGN is dropped
- * for this output only (#604).
+ * caught here and reported against this transport; the other outputs still
+ * get the PGN (#604).
  */
 export function subscribeApp(
   owner: any,
@@ -355,10 +355,14 @@ function reportSendError(
 ) {
   const reason = err instanceof Error ? err.message : String(err)
   const what =
-    msg !== null && typeof msg === 'object' && msg.pgn !== undefined
+    msg !== null &&
+    typeof msg === 'object' &&
+    (typeof msg.pgn === 'number' || typeof msg.pgn === 'string')
       ? `outbound PGN ${msg.pgn}`
       : `${event} message`
-  const text = `${what} not sent: ${reason}`
+  // "error sending", not "not sent": the handler may have handed the
+  // frames on before the throw (an observer of connectionwrite, say).
+  const text = `error sending ${what}: ${reason}`
   const providerId = owner?.options?.providerId ?? owner?.providerId
   if (typeof app?.setProviderError === 'function' && providerId !== undefined) {
     app.setProviderError(providerId, text)
