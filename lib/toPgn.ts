@@ -510,15 +510,22 @@ function writeField(
       if (
         bitLength !== 64 &&
         (_.isString(value) || typeof value === 'number') &&
-        !Number.isSafeInteger(Number(value)) &&
         dynamicKeyEntry(record, fields)?.FieldType === 'BITLOOKUP'
       ) {
-        // As for a list of bits: only the 64-bit writer takes a mask past
-        // 2^53 exactly; any other width would round it and lose bits.
+        // As for a list of bits: a mask must fit the width, and only the
+        // 64-bit writer takes one past 2^53 exactly; any other width would
+        // round it and lose bits.
+        const mask = Number(value)
         const key = record['Key'] ?? record['key']
-        throw new Error(
-          `Bitmask ${value} for key ${key} cannot be written exactly in ${bitLength} bits`
-        )
+        if (
+          !Number.isSafeInteger(mask) ||
+          mask < 0 ||
+          (bitLength !== undefined && mask >= 2 ** bitLength)
+        ) {
+          throw new Error(
+            `Bitmask ${value} for key ${key} cannot be written exactly in ${bitLength} bits`
+          )
+        }
       }
     }
     if (field.FieldType === 'INDIRECT_LOOKUP' && _.isString(value)) {
