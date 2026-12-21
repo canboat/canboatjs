@@ -247,6 +247,20 @@ describe('dynamic field values', () => {
     )
       .toString('hex')
       .should.equal('8998ff01000000000020000100000000000000')
+    // Checked against the field's range like any count: it is unsigned.
+    ;(() =>
+      toPgn({
+        pgn: 130833,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Maretron',
+          industryCode: 'Marine Industry',
+          memoryCapacity: '-9007199254740993',
+          memoryUsed: 1
+        }
+      })).should.throw(/outside its range/)
   })
 
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {

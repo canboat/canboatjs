@@ -618,6 +618,14 @@ function writeField(
       // A 64-bit count worked out in decimal (decimalCount) is checked
       // against bounds worked out the same way; its digits are written.
       checkDecimalRange(field, given, value)
+    } else if (
+      field.FieldType === 'NUMBER' &&
+      typeof value === 'string' &&
+      value === given
+    ) {
+      // A wide count given as its digits, kept as digits: checked against
+      // the field's range and signedness exactly.
+      checkDecimalRange(field, Number(value), value)
     }
 
     if (field.FieldType && fieldTypeWriters[field.FieldType]) {
