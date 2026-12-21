@@ -59,6 +59,181 @@ describe('dynamic field values', () => {
     fields.value.should.equal('2D 7D 10 14')
   })
 
+  it('decodes a bit-field value into its named bits', () => {
+    // Key 2332, Wind mode (BITLOOKUP SIMNET_AP_WIND_MODE), as canboat prints
+    // it: 0x01 is Apparent; in 0x1c bit 2 is Auto and bits 3 and 4 have no
+    // name, so they are given as their values.
+    const line = (v) =>
+      `2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,${v}`
+    decode(line('01')).value.should.deep.equal(['Apparent'])
+    decode(line('1c')).value.should.deep.equal(['Auto', 8, 16])
+  })
+
+  it('encodes a decoded bit-field value back to the same bits', () => {
+    const line = (v) =>
+      `2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,${v}`
+    for (const v of ['01', '1c']) {
+      const pgn = new FromPgn({ useCamel: true }).parseString(line(v))
+      Buffer.from(toPgn(pgn))
+        .toString('hex')
+        .should.equal(line(v).split(',').slice(6).join(''))
+    }
+  })
+
+  it('gives a bit-field value as its bitmask without enum names', () => {
+    new FromPgn({ useCamel: true, resolveEnums: false })
+      .parseString(
+        '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,1c'
+      )
+      .fields.value.should.equal(0x1c)
+  })
+
+  it('keeps every bit of a 64-bit bit-field value, with and without names', () => {
+    // Key 32789, Alert bits (64 bits): bits 0 and 56, past what a number
+    // holds exactly, so without names the mask is given as its digits.
+    const line =
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,18,41,9f,ff,ff,01,ff,15,80,00,01,01,00,00,00,00,00,00,01'
+    const bytes = line.split(',').slice(6).join('')
+    const named = new FromPgn({ useCamel: true }).parseString(line)
+    named.fields.value.should.deep.equal([
+      'No GPS fix',
+      'Wind sensor battery low'
+    ])
+    Buffer.from(toPgn(named)).toString('hex').should.equal(bytes)
+    const mask = new FromPgn({
+      useCamel: true,
+      resolveEnums: false
+    }).parseString(line)
+    mask.fields.value.should.equal('72057594037927937')
+    Buffer.from(toPgn(mask)).toString('hex').should.equal(bytes)
+  })
+
+  it('round-trips a bit-field record wider than its key', () => {
+    // 130846 Wind mode (8 bits) in a 2-byte record: bit 9 is past the key's
+    // width but inside the record's, so the decoder gives it and the
+    // encoder takes it back.
+    const line =
+      '2024-01-01T00:00:01.000Z,3,130846,2,255,13,41,9f,ff,ff,01,ff,1c,09,00,ff,02,01,02'
+    const pgn = new FromPgn({ useCamel: true }).parseString(line)
+    pgn.fields.value.should.deep.equal(['Apparent', 512])
+    Buffer.from(toPgn(pgn))
+      .toString('hex')
+      .should.equal(line.split(',').slice(6).join(''))
+  })
+
+  it('refuses a wide bit-field mask the writer cannot write exactly', () => {
+    // 130846 Alert bits in a 7-byte record, bits 0 and 54: the 56-bit
+    // writer goes through a number, which would drop bit 0.
+    ;(() =>
+      toPgn({
+        pgn: 130846,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Simrad',
+          industryCode: 'Marine Industry',
+          address: 255,
+          networkGroup: 1,
+          key: 'Alert bits',
+          length: 7,
+          value: [1, 2 ** 54]
+        }
+      })).should.throw(/cannot be written exactly in 56 bits/)
+  })
+
+  it('refuses a bit-field mask outside the width', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    for (const v of [256, -1, '256']) {
+      pgn.fields.value = v
+      ;(() => toPgn(pgn)).should.throw(/cannot be written exactly in 8 bits/)
+    }
+    pgn.fields.value = 0x1c
+    Buffer.from(toPgn(pgn))
+      .toString('hex')
+      .should.equal('419fffff01ff1c0900011c')
+  })
+
+  it('refuses a 64-bit bit-field mask outside the width', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,18,41,9f,ff,ff,01,ff,15,80,00,01,01,00,00,00,00,00,00,01'
+    )
+    for (const v of [-1, 1.5, 2 ** 64, '18446744073709551616']) {
+      pgn.fields.value = v
+      ;(() => toPgn(pgn)).should.throw(/cannot be written exactly in 64 bits/)
+    }
+    pgn.fields.value = '18446744073709551615'
+    Buffer.from(toPgn(pgn))
+      .toString('hex')
+      .should.equal('419fffff01ff15800001ffffffffffffffff')
+  })
+
+  it('refuses a bit-field mask as text that is not its digits', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    for (const v of ['1e3', '1.00000000000000001', 'Sideways']) {
+      pgn.fields.value = v
+      ;(() => toPgn(pgn)).should.throw(/not a whole number/)
+    }
+    // Digits, and hex bytes as the decoder gave them before.
+    for (const v of ['28', '1C']) {
+      pgn.fields.value = v
+      Buffer.from(toPgn(pgn))
+        .toString('hex')
+        .should.equal('419fffff01ff1c0900011c')
+    }
+  })
+
+  it('refuses such a mask given as its digits too', () => {
+    // The same bits as resolveEnums: false gives them.
+    ;(() =>
+      toPgn({
+        pgn: 130846,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Simrad',
+          industryCode: 'Marine Industry',
+          address: 255,
+          networkGroup: 1,
+          key: 'Alert bits',
+          length: 7,
+          value: '18014398509481985'
+        }
+      })).should.throw(/cannot be written exactly in 56 bits/)
+  })
+
+  it('sets a bit given twice once, and refuses a value that is not a bit', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    for (const v of [
+      [1, 1],
+      ['Apparent', 1]
+    ]) {
+      pgn.fields.value = v
+      Buffer.from(toPgn(pgn))
+        .toString('hex')
+        .should.equal('419fffff01ff1c09000101')
+    }
+    pgn.fields.value = [3]
+    ;(() => toPgn(pgn)).should.throw(/Invalid bit/)
+    pgn.fields.value = [256]
+    ;(() => toPgn(pgn)).should.throw(/Invalid bit/)
+  })
+
+  it('refuses a bit-field bit it has no name for', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    pgn.fields.value = ['Sideways']
+    ;(() => toPgn(pgn)).should.throw(/Invalid bit/)
+  })
+
   it('takes the record header off a length that counts it', () => {
     // Navico object dump records (not Section 10, which canboat 10 reads as
     // the settings dump): length 5 is a class byte, a 16-bit data

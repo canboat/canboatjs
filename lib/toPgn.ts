@@ -23,6 +23,7 @@ import {
   getFieldTypeEnumerationValue,
   getFieldTypeEnumeration,
   getBitEnumerationName,
+  getBitEnumerationValue,
   findFallBackPGN
 } from '@canboat/ts-pgns'
 import { parameterField, repeatingSets, targetDefinition } from './fromPgn'
@@ -493,8 +494,23 @@ function writeField(
       const bytes = keyless ? hexBytes(value) : undefined
       if (bytes !== undefined) {
         value = bytes
+      } else if (Array.isArray(value)) {
+        value = dynamicBitValue(record, fields, value, bitLength)
       } else if (_.isString(value)) {
         value = dynamicLookupValue(record, fields, value)
+        if (
+          _.isString(value) &&
+          !/^\s*\d+\s*$/.test(value) &&
+          !/^\s*[0-9a-f]{2}([ ,][0-9a-f]{2})*\s*$/i.test(value) &&
+          dynamicKeyEntry(record, fields)?.FieldType === 'BITLOOKUP'
+        ) {
+          // A mask as text is its decimal digits (or bytes in hex); "1e3"
+          // or "1.0" would turn into a number that is not what was given.
+          const key = record['Key'] ?? record['key']
+          throw new Error(
+            `Bitmask ${value} for key ${key} is not a whole number`
+          )
+        }
         if (_.isString(value)) {
           value = dynamicStringValue(record, value)
           if (typeof value === 'number') {
@@ -503,6 +519,26 @@ function writeField(
         }
       } else if (typeof value === 'number') {
         value = dynamicScaledValue(record, fields, value)
+      }
+      if (
+        bitLength !== undefined &&
+        (_.isString(value) || typeof value === 'number') &&
+        dynamicKeyEntry(record, fields)?.FieldType === 'BITLOOKUP'
+      ) {
+        // As for a list of bits: a mask is a whole number that fits the
+        // width, and only the 64-bit writer takes one past 2^53 exactly;
+        // any other width would round it and lose bits.
+        const text = String(value)
+        if (
+          !/^\d+$/.test(text) ||
+          BigInt(text) >= 1n << BigInt(bitLength) ||
+          (bitLength !== 64 && !Number.isSafeInteger(Number(text)))
+        ) {
+          const key = record['Key'] ?? record['key']
+          throw new Error(
+            `Bitmask ${value} for key ${key} cannot be written exactly in ${bitLength} bits`
+          )
+        }
       }
     }
     if (field.FieldType === 'INDIRECT_LOOKUP' && _.isString(value)) {
@@ -1143,6 +1179,55 @@ function dynamicLookupValue(data: any, fields: Field[], value: string) {
   return getEnumerationValue(entry.LookupEnumeration, value) ?? value
 }
 
+/**
+ * A DYNAMIC_FIELD_VALUE given as the set bits of a BITLOOKUP key, as the
+ * decoder gives it (["Auto", 8, 16]: a named bit by its name, an unnamed
+ * one by its value), goes on the wire as the bitmask: a number where one
+ * holds it exactly, else (64 bits only) its digits, which the 64-bit
+ * writer takes exactly.
+ * A bit is refused when the value's width (bitLength, else the key's)
+ * cannot hold it; a bit given twice is set once.
+ */
+function dynamicBitValue(
+  data: any,
+  fields: Field[],
+  value: any[],
+  bitLength: number | undefined
+) {
+  const entry = dynamicKeyEntry(data, fields)
+  const key = data['Key'] ?? data['key']
+  if (entry?.FieldType !== 'BITLOOKUP') {
+    throw new Error(`Invalid value for key ${key}: ${JSON.stringify(value)}`)
+  }
+  // The record's own width when it has one, as the decoder reads it.
+  const width = bitLength ?? Number(entry.Bits ?? 64)
+  let mask = 0n
+  for (const bit of value) {
+    let index: number | undefined
+    if (typeof bit === 'number') {
+      const log = Number.isInteger(bit) && bit > 0 ? Math.log2(bit) : NaN
+      index = Number.isInteger(log) && 2 ** log === bit ? log : undefined
+    } else if (entry.LookupBitEnumeration !== undefined) {
+      index = getBitEnumerationValue(entry.LookupBitEnumeration, bit)
+    }
+    if (index === undefined || index < 0 || index >= width) {
+      throw new Error(`Invalid bit for key ${key}: '${bit}'`)
+    }
+    mask |= 1n << BigInt(index)
+  }
+  if (mask <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(mask)
+  }
+  // Only the 64-bit writer takes digits exactly; any other width would
+  // round the mask and lose bits.
+  if (width !== 64) {
+    throw new Error(
+      `Bits ${JSON.stringify(value)} for key ${key} cannot be written exactly in ${width} bits`
+    )
+  }
+  return mask.toString()
+}
+
 type DynamicKeyEntry = {
   value: number
   FieldType?: string
@@ -1150,6 +1235,7 @@ type DynamicKeyEntry = {
   Resolution?: number
   Unit?: string
   LookupEnumeration?: string
+  LookupBitEnumeration?: string
 }
 
 /**
