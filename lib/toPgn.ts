@@ -880,6 +880,11 @@ function checkDecimalRange(field: Field, given: number, digits: string) {
     if (v === undefined) {
       return undefined
     }
+    // An unscaled whole bound is exact as it is, past decimalCount's
+    // 15 digits too.
+    if (resolution === 1 && Number.isInteger(Number(v))) {
+      return BigInt(Number(v))
+    }
     const d = decimalCount(Number(v), resolution)
     return d === undefined ? undefined : BigInt(d)
   }

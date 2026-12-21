@@ -261,6 +261,24 @@ describe('dynamic field values', () => {
           memoryUsed: 1
         }
       })).should.throw(/outside its range/)
+    // The bound is exact too: 2 ** 64 - 1 fits, 2 ** 64 does not.
+    const capacity = (v) =>
+      toPgn({
+        pgn: 130833,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Maretron',
+          industryCode: 'Marine Industry',
+          memoryCapacity: v,
+          memoryUsed: 1
+        }
+      })
+    Buffer.from(capacity('18446744073709551615'))
+      .toString('hex')
+      .should.equal('8998ffffffffffffffffff0100000000000000')
+    ;(() => capacity('18446744073709551616')).should.throw(/outside its range/)
   })
 
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
