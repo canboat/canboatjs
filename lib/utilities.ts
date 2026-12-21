@@ -325,8 +325,10 @@ type AppSubscription = {
  * whose value doesn't fit its field (toPgn throws since 4.0.0-beta.8) would
  * crash, taking the server down when it sends from a timer, and the other
  * outputs listening on the same event would not get the PGN. So a throw is
- * caught here and reported against this transport; the other outputs still
- * get the PGN (#604).
+ * caught here and logged, and the other outputs still get the PGN (#604).
+ * It is logged rather than reported with setProviderError: the gateway is
+ * still working, and Signal K would show the connection as in error until
+ * its next status, usually the next reconnect.
  */
 export function subscribeApp(
   owner: any,
@@ -338,7 +340,17 @@ export function subscribeApp(
     try {
       handler(...args)
     } catch (err: unknown) {
-      reportSendError(owner, app, event, args[0], err)
+      try {
+        reportSendError(owner, event, args[0], err)
+      } catch {
+        // Reporting is best-effort: a thrown value whose text can't be
+        // made must not escape either.
+        try {
+          console.error(`error sending ${event} message`)
+        } catch {
+          // nothing more to do
+        }
+      }
     }
   }
   app.on(event, guarded)
@@ -346,29 +358,82 @@ export function subscribeApp(
   subscriptions.push({ app, event, handler: guarded })
 }
 
-function reportSendError(
-  owner: any,
-  app: any,
-  event: string,
-  msg: any,
-  err: unknown
-) {
-  const reason = err instanceof Error ? err.message : String(err)
-  const what =
-    msg !== null &&
-    typeof msg === 'object' &&
-    (typeof msg.pgn === 'number' || typeof msg.pgn === 'string')
-      ? `outbound PGN ${msg.pgn}`
-      : `${event} message`
+// How often the same send error is logged again, and how many distinct
+// errors are remembered, so a plugin sending the same bad value from a timer
+// gives one line a minute, not one per PGN.
+const SEND_ERROR_INTERVAL_MS = 60 * 1000
+const SEND_ERROR_MAX_KEYS = 1000
+const sendErrorsSeen = new Map<string, { last: number; suppressed: number }>()
+
+function reportSendError(owner: any, event: string, msg: any, err: unknown) {
+  // Every part is read defensively, so a message or error with a throwing
+  // getter still gets a (throttled) line rather than the bare fallback.
+  let reason: string
+  try {
+    reason = err instanceof Error ? String(err.message) : String(err)
+  } catch {
+    reason = 'unprintable error' // e.g. Object.create(null)
+  }
+  // One record per line: a plugin-supplied text quoted in the message must
+  // not start lines that lack the provider and PGN.
+  reason = reason.replace(/[\r\n]+/g, ' ')
+  let what = `${event} message`
+  try {
+    const pgn = msg !== null && typeof msg === 'object' ? msg.pgn : undefined
+    if (typeof pgn === 'number' || typeof pgn === 'string') {
+      what = `outbound PGN ${pgn}`
+    }
+  } catch {
+    // a throwing pgn getter: keep the event name
+  }
+  let providerId: unknown
+  try {
+    providerId = owner?.options?.providerId ?? owner?.providerId
+  } catch {
+    providerId = undefined
+  }
   // "error sending", not "not sent": the handler may have handed the
   // frames on before the throw (an observer of connectionwrite, say).
-  const text = `error sending ${what}: ${reason}`
-  const providerId = owner?.options?.providerId ?? owner?.providerId
-  if (typeof app?.setProviderError === 'function' && providerId !== undefined) {
-    app.setProviderError(providerId, text)
-  } else {
-    console.error(text)
+  const text = `${providerId !== undefined ? `${providerId}: ` : ''}error sending ${what}: ${reason}`
+
+  // The encoder puts the rejected value in its message, so a plugin sending
+  // ever-changing bad values would make every text new: throttle on the
+  // reason with its numbers taken out (the provider and PGN as they are),
+  // and log the text itself.
+  const key = [
+    providerId,
+    what,
+    reason.replace(/-?\d+(\.\d+)?(e[+-]?\d+)?/gi, '#')
+  ].join('\u0000')
+  const now = Date.now()
+  const seen = sendErrorsSeen.get(key)
+  if (seen !== undefined && now - seen.last < SEND_ERROR_INTERVAL_MS) {
+    seen.suppressed++
+    return
   }
+  if (seen === undefined && sendErrorsSeen.size >= SEND_ERROR_MAX_KEYS) {
+    // Drop the records whose minute is over; if that frees nothing, drop
+    // the oldest one, not every active throttle.
+    for (const [k, v] of sendErrorsSeen) {
+      if (now - v.last >= SEND_ERROR_INTERVAL_MS && v.suppressed === 0) {
+        sendErrorsSeen.delete(k)
+      }
+    }
+    if (sendErrorsSeen.size >= SEND_ERROR_MAX_KEYS) {
+      sendErrorsSeen.delete(sendErrorsSeen.keys().next().value as string)
+    }
+  }
+  const suppressed = seen?.suppressed ?? 0
+  sendErrorsSeen.delete(key) // re-insert: the Map's order is oldest first
+  sendErrorsSeen.set(key, { last: now, suppressed: 0 })
+  console.error(
+    suppressed > 0 ? `${text} (${suppressed} more since last logged)` : text
+  )
+}
+
+/** Forget which send errors were logged; for tests. */
+export function resetSendErrorLog() {
+  sendErrorsSeen.clear()
 }
 
 /** Take every handler subscribeApp added for `owner` off the app. */

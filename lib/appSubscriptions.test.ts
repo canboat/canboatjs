@@ -17,7 +17,7 @@ jest.mock('serialport', () => {
   return { SerialPort }
 })
 
-import { subscribeApp, unsubscribeApp } from './utilities'
+import { resetSendErrorLog, subscribeApp, unsubscribeApp } from './utilities'
 import { ActisenseStream } from './actisense-serial'
 import { Ydgw02Stream } from './ydgw02'
 
@@ -87,7 +87,9 @@ describe('Ydgw02Stream', () => {
 })
 
 // A handler runs inside app.emit(): a throw from it must not reach the
-// plugin that emitted the PGN, nor stop the other outputs (#604).
+// plugin that emitted the PGN, nor stop the other outputs (#604). It is
+// logged, not reported with setProviderError, which would show a working
+// gateway as in error.
 describe('a handler that throws', () => {
   const badHeading = {
     pgn: 127250,
@@ -95,40 +97,154 @@ describe('a handler that throws', () => {
     prio: 2,
     fields: { heading: 7 }
   }
+  let log: jest.SpyInstance
 
-  test('is reported against the transport, and later outputs still run', () => {
-    const errors: [string, string][] = []
-    const app = Object.assign(new EventEmitter(), {
-      setProviderError: (id: string, msg: string) => errors.push([id, msg])
-    })
-    const failing = { options: { providerId: 'gw' } }
-    subscribeApp(failing, app, 'nmea2000JsonOut', () => {
-      throw new Error('value 7 is outside its range')
-    })
+  beforeEach(() => {
+    resetSendErrorLog()
+    log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    log.mockRestore()
+    jest.useRealTimers()
+  })
+
+  test('is logged, not a provider error, and later outputs still run', () => {
+    const setProviderError = jest.fn()
+    const app = Object.assign(new EventEmitter(), { setProviderError })
+    subscribeApp(
+      { options: { providerId: 'gw' } },
+      app,
+      'nmea2000JsonOut',
+      () => {
+        throw new Error('value 7 is outside its range')
+      }
+    )
     const seen: any[] = []
     subscribeApp({}, app, 'nmea2000JsonOut', (pgn: any) => seen.push(pgn))
 
     expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
     expect(seen).toEqual([badHeading])
-    expect(errors).toEqual([
-      ['gw', 'error sending outbound PGN 127250: value 7 is outside its range']
+    expect(setProviderError).not.toHaveBeenCalled()
+    expect(log.mock.calls).toEqual([
+      ['gw: error sending outbound PGN 127250: value 7 is outside its range']
     ])
   })
 
-  test('without setProviderError it is logged', () => {
+  test('the same error is logged at most once a minute, with a count', () => {
+    jest.useFakeTimers()
     const app = new EventEmitter()
-    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     subscribeApp({}, app, 'nmea2000out', () => {
       throw new Error('boom')
     })
+    for (let i = 0; i < 5; i++) app.emit('nmea2000out', 'garbage')
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000out message: boom']
+    ])
+    jest.advanceTimersByTime(60 * 1000)
+    app.emit('nmea2000out', 'garbage')
+    expect(log.mock.calls[1]).toEqual([
+      'error sending nmea2000out message: boom (4 more since last logged)'
+    ])
+  })
+
+  test('errors that differ only in the rejected value share one throttle', () => {
+    const app = new EventEmitter()
+    let v = 7
+    subscribeApp({}, app, 'nmea2000JsonOut', () => {
+      throw new Error(`value ${v++} is outside its range 0 to 6.28`)
+    })
+    for (let i = 0; i < 3; i++) app.emit('nmea2000JsonOut', badHeading)
+    expect(log.mock.calls).toEqual([
+      [
+        'error sending outbound PGN 127250: value 7 is outside its range 0 to 6.28'
+      ]
+    ])
+  })
+
+  test('a full throttle table drops expired errors, not active ones', () => {
+    jest.useFakeTimers()
+    const app = new EventEmitter()
+    let reason = ''
+    subscribeApp({}, app, 'nmea2000out', () => {
+      throw new Error(reason)
+    })
+    const emit = (r: string) => {
+      reason = r
+      app.emit('nmea2000out', 'x')
+    }
+    emit('old') // the oldest record: it will have 2 left out
+    emit('old')
+    emit('old')
+    for (let i = 1; i < 1000; i++) emit('b'.repeat(i)) // expired, none left out
+    jest.advanceTimersByTime(61 * 1000)
+    emit('new') // the table is full: the expired 'b' records make room
+    log.mockClear()
+    emit('old')
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000out message: old (2 more since last logged)']
+    ])
+  })
+
+  test('a reason with line breaks stays on one line', () => {
+    const app = new EventEmitter()
+    subscribeApp({ options: { providerId: 'gw' } }, app, 'nmea2000out', () => {
+      throw new Error('bad name "a\r\nb"')
+    })
+    app.emit('nmea2000out', 'x')
+    expect(log.mock.calls).toEqual([
+      ['gw: error sending nmea2000out message: bad name "a b"']
+    ])
+  })
+
+  test('a throwing pgn getter is still throttled', () => {
+    const app = new EventEmitter()
+    const msg = {
+      get pgn(): number {
+        throw new Error('getter')
+      }
+    }
+    subscribeApp({}, app, 'nmea2000JsonOut', (m: any) => m.pgn)
+    app.emit('nmea2000JsonOut', msg)
+    app.emit('nmea2000JsonOut', msg)
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000JsonOut message: getter']
+    ])
+  })
+
+  test('a thrown value that cannot be turned into text does not escape', () => {
+    const app = new EventEmitter()
+    subscribeApp({}, app, 'nmea2000out', () => {
+      throw Object.create(null)
+    })
+    const seen: any[] = []
+    subscribeApp({}, app, 'nmea2000out', (m: any) => seen.push(m))
     expect(() => app.emit('nmea2000out', 'garbage')).not.toThrow()
-    expect(log).toHaveBeenCalledWith('error sending nmea2000out message: boom')
-    log.mockRestore()
+    expect(seen).toEqual(['garbage'])
+    app.emit('nmea2000out', 'garbage')
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000out message: unprintable error']
+    ])
+  })
+
+  test('the same reason from two providers or PGNs is logged for each', () => {
+    const app = new EventEmitter()
+    for (const providerId of ['gw1', 'gw2']) {
+      subscribeApp({ options: { providerId } }, app, 'nmea2000JsonOut', () => {
+        throw new Error('value 7 is outside its range')
+      })
+    }
+    app.emit('nmea2000JsonOut', badHeading)
+    app.emit('nmea2000JsonOut', { ...badHeading, pgn: 127251 })
+    expect(log.mock.calls.map((c) => c[0])).toEqual([
+      'gw1: error sending outbound PGN 127250: value 7 is outside its range',
+      'gw2: error sending outbound PGN 127250: value 7 is outside its range',
+      'gw1: error sending outbound PGN 127251: value 7 is outside its range',
+      'gw2: error sending outbound PGN 127251: value 7 is outside its range'
+    ])
   })
 
   test('a pgn that cannot be turned into text does not escape', () => {
     const app = new EventEmitter()
-    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     subscribeApp({}, app, 'nmea2000JsonOut', () => {
       throw new Error('boom')
     })
@@ -138,13 +254,12 @@ describe('a handler that throws', () => {
     expect(log).toHaveBeenCalledWith(
       'error sending nmea2000JsonOut message: boom'
     )
-    log.mockRestore()
   })
 
   test('a real driver: Ydgw02Stream refuses an out-of-range heading', () => {
-    const errors: [string, string][] = []
+    const setProviderError = jest.fn()
     const app = Object.assign(new EventEmitter(), {
-      setProviderError: (id: string, msg: string) => errors.push([id, msg]),
+      setProviderError,
       setProviderStatus: () => undefined
     })
     const stream: any = new (Ydgw02Stream as any)(
@@ -157,9 +272,11 @@ describe('a handler that throws', () => {
 
     expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
     expect(written).toEqual([])
-    expect(errors).toHaveLength(1)
-    expect(errors[0][0]).toBe('ydgw')
-    expect(errors[0][1]).toMatch(/^error sending outbound PGN 127250: /)
+    expect(setProviderError).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls[0][0]).toMatch(
+      /^ydgw: error sending outbound PGN 127250: /
+    )
     stream.end()
   })
 })
