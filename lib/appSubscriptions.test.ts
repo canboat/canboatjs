@@ -192,7 +192,27 @@ describe('a handler that throws', () => {
     subscribeApp({}, app, 'nmea2000out', (m: any) => seen.push(m))
     expect(() => app.emit('nmea2000out', 'garbage')).not.toThrow()
     expect(seen).toEqual(['garbage'])
-    expect(log).toHaveBeenCalledWith('error sending nmea2000out message')
+    app.emit('nmea2000out', 'garbage')
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000out message: unprintable error']
+    ])
+  })
+
+  test('the same reason from two providers or PGNs is logged for each', () => {
+    const app = new EventEmitter()
+    for (const providerId of ['gw1', 'gw2']) {
+      subscribeApp({ options: { providerId } }, app, 'nmea2000JsonOut', () => {
+        throw new Error('value 7 is outside its range')
+      })
+    }
+    app.emit('nmea2000JsonOut', badHeading)
+    app.emit('nmea2000JsonOut', { ...badHeading, pgn: 127251 })
+    expect(log.mock.calls.map((c) => c[0])).toEqual([
+      'gw1: error sending outbound PGN 127250: value 7 is outside its range',
+      'gw2: error sending outbound PGN 127250: value 7 is outside its range',
+      'gw1: error sending outbound PGN 127251: value 7 is outside its range',
+      'gw2: error sending outbound PGN 127251: value 7 is outside its range'
+    ])
   })
 
   test('a pgn that cannot be turned into text does not escape', () => {

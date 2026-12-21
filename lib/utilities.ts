@@ -366,7 +366,12 @@ const SEND_ERROR_MAX_KEYS = 1000
 const sendErrorsSeen = new Map<string, { last: number; suppressed: number }>()
 
 function reportSendError(owner: any, event: string, msg: any, err: unknown) {
-  const reason = err instanceof Error ? err.message : String(err)
+  let reason: string
+  try {
+    reason = err instanceof Error ? err.message : String(err)
+  } catch {
+    reason = 'unprintable error' // e.g. Object.create(null)
+  }
   const what =
     msg !== null &&
     typeof msg === 'object' &&
@@ -380,8 +385,13 @@ function reportSendError(owner: any, event: string, msg: any, err: unknown) {
 
   // The encoder puts the rejected value in its message, so a plugin sending
   // ever-changing bad values would make every text new: throttle on the
-  // text with its numbers taken out, and log the text itself.
-  const key = text.replace(/-?\d+(\.\d+)?(e[+-]?\d+)?/gi, '#')
+  // reason with its numbers taken out (the provider and PGN as they are),
+  // and log the text itself.
+  const key = [
+    providerId,
+    what,
+    reason.replace(/-?\d+(\.\d+)?(e[+-]?\d+)?/gi, '#')
+  ].join('\u0000')
   const now = Date.now()
   const seen = sendErrorsSeen.get(key)
   if (seen !== undefined && now - seen.last < SEND_ERROR_INTERVAL_MS) {
