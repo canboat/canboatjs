@@ -142,6 +142,26 @@ describe('dynamic field values', () => {
       })).should.throw(/cannot be written exactly in 56 bits/)
   })
 
+  it('refuses such a mask given as its digits too', () => {
+    // The same bits as resolveEnums: false gives them.
+    ;(() =>
+      toPgn({
+        pgn: 130846,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Simrad',
+          industryCode: 'Marine Industry',
+          address: 255,
+          networkGroup: 1,
+          key: 'Alert bits',
+          length: 7,
+          value: '18014398509481985'
+        }
+      })).should.throw(/cannot be written exactly in 56 bits/)
+  })
+
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
     const pgn = new FromPgn({ useCamel: true }).parseString(
       '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
