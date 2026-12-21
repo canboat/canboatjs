@@ -170,6 +170,23 @@ describe('dynamic field values', () => {
       .should.equal('419fffff01ff15800001ffffffffffffffff')
   })
 
+  it('refuses a bit-field mask as text that is not its digits', () => {
+    const pgn = new FromPgn({ useCamel: true }).parseString(
+      '2024-01-01T00:00:01.000Z,3,130845,2,255,11,41,9f,ff,ff,01,ff,1c,09,00,01,01'
+    )
+    for (const v of ['1e3', '1.00000000000000001', 'Sideways']) {
+      pgn.fields.value = v
+      ;(() => toPgn(pgn)).should.throw(/not a whole number/)
+    }
+    // Digits, and hex bytes as the decoder gave them before.
+    for (const v of ['28', '1C']) {
+      pgn.fields.value = v
+      Buffer.from(toPgn(pgn))
+        .toString('hex')
+        .should.equal('419fffff01ff1c0900011c')
+    }
+  })
+
   it('refuses such a mask given as its digits too', () => {
     // The same bits as resolveEnums: false gives them.
     ;(() =>

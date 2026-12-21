@@ -498,6 +498,19 @@ function writeField(
         value = dynamicBitValue(record, fields, value, bitLength)
       } else if (_.isString(value)) {
         value = dynamicLookupValue(record, fields, value)
+        if (
+          _.isString(value) &&
+          !/^\s*\d+\s*$/.test(value) &&
+          !/^\s*[0-9a-f]{2}([ ,][0-9a-f]{2})*\s*$/i.test(value) &&
+          dynamicKeyEntry(record, fields)?.FieldType === 'BITLOOKUP'
+        ) {
+          // A mask as text is its decimal digits (or bytes in hex); "1e3"
+          // or "1.0" would turn into a number that is not what was given.
+          const key = record['Key'] ?? record['key']
+          throw new Error(
+            `Bitmask ${value} for key ${key} is not a whole number`
+          )
+        }
         if (_.isString(value)) {
           value = dynamicStringValue(record, value)
           if (typeof value === 'number') {
