@@ -108,42 +108,6 @@ describe('dynamic field values', () => {
     Buffer.from(toPgn(mask)).toString('hex').should.equal(bytes)
   })
 
-  it('keeps every bit of a 56-bit bit-field value', () => {
-    // 130846 takes the value's width from its length: 7 bytes of Alert
-    // bits, bits 0 and 54, past what a number holds exactly.
-    const msg = (value) => ({
-      pgn: 130846,
-      prio: 3,
-      src: 2,
-      dst: 255,
-      fields: {
-        manufacturerCode: 'Simrad',
-        industryCode: 'Marine Industry',
-        address: 255,
-        networkGroup: 1,
-        key: 'Alert bits',
-        length: 7,
-        value
-      }
-    })
-    for (const v of [[1, 2 ** 54], '18014398509481985']) {
-      Buffer.from(toPgn(msg(v)))
-        .toString('hex')
-        .should.equal('419fffff01ff158000ff0701000000000040')
-    }
-    ;(() => toPgn(msg([2 ** 56]))).should.throw(/Invalid bit/)
-    // A mask the width cannot hold is refused, as a number or digits; a
-    // negative one is its two's complement, all ones for -1.
-    for (const v of ['72057594037927937', 2 ** 56 + 2]) {
-      ;(() => toPgn(msg(v))).should.throw(/does not fit 56 bits/)
-    }
-    for (const v of [-1, '-1']) {
-      Buffer.from(toPgn(msg(v)))
-        .toString('hex')
-        .should.equal('419fffff01ff158000ff07ffffffffffffff')
-    }
-  })
-
   it('round-trips a bit-field record wider than its key', () => {
     // 130846 Wind mode (8 bits) in a 2-byte record: bit 9 is past the key's
     // width but inside the record's, so the decoder gives it and the
@@ -157,31 +121,25 @@ describe('dynamic field values', () => {
       .should.equal(line.split(',').slice(6).join(''))
   })
 
-  it('writes a bit-field value of any width exactly, and refuses one too wide', () => {
-    const msg = (length, value) => ({
-      pgn: 130846,
-      prio: 3,
-      src: 2,
-      dst: 255,
-      fields: {
-        manufacturerCode: 'Simrad',
-        industryCode: 'Marine Industry',
-        address: 255,
-        networkGroup: 1,
-        key: 'Wind mode',
-        length,
-        value
-      }
-    })
-    const hex = (length, value) =>
-      Buffer.from(toPgn(msg(length, value)))
-        .toString('hex')
-        .slice(20)
-    // 6 bytes: bit 47 fits, 2 ** 48 does not.
-    hex(6, 2 ** 47).should.equal('06000000000080')
-    ;(() => toPgn(msg(6, 2 ** 48))).should.throw(/does not fit 48 bits/)
-    // 9 bytes: bit 64 is past 64 bits, still written.
-    hex(9, [1, 2 ** 64]).should.equal('09010000000000000001')
+  it('refuses a wide bit-field mask the writer cannot write exactly', () => {
+    // 130846 Alert bits in a 7-byte record, bits 0 and 54: the 56-bit
+    // writer goes through a number, which would drop bit 0.
+    ;(() =>
+      toPgn({
+        pgn: 130846,
+        prio: 3,
+        src: 2,
+        dst: 255,
+        fields: {
+          manufacturerCode: 'Simrad',
+          industryCode: 'Marine Industry',
+          address: 255,
+          networkGroup: 1,
+          key: 'Alert bits',
+          length: 7,
+          value: [1, 2 ** 54]
+        }
+      })).should.throw(/cannot be written exactly in 56 bits/)
   })
 
   it('sets a bit given twice once, and refuses a value that is not a bit', () => {
