@@ -85,3 +85,66 @@ describe('Ydgw02Stream', () => {
     expect(outListeners(app) + app.listenerCount('ydFullRawOut')).toBe(0)
   })
 })
+
+// A handler runs inside app.emit(): a throw from it must not reach the
+// plugin that emitted the PGN, nor stop the other outputs (#604).
+describe('a handler that throws', () => {
+  const badHeading = {
+    pgn: 127250,
+    dst: 255,
+    prio: 2,
+    fields: { heading: 7 }
+  }
+
+  test('is reported against the transport, and later outputs still run', () => {
+    const errors: [string, string][] = []
+    const app = Object.assign(new EventEmitter(), {
+      setProviderError: (id: string, msg: string) => errors.push([id, msg])
+    })
+    const failing = { options: { providerId: 'gw' } }
+    subscribeApp(failing, app, 'nmea2000JsonOut', () => {
+      throw new Error('value 7 is outside its range')
+    })
+    const seen: any[] = []
+    subscribeApp({}, app, 'nmea2000JsonOut', (pgn: any) => seen.push(pgn))
+
+    expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
+    expect(seen).toEqual([badHeading])
+    expect(errors).toEqual([
+      ['gw', 'outbound PGN 127250 not sent: value 7 is outside its range']
+    ])
+  })
+
+  test('without setProviderError it is logged', () => {
+    const app = new EventEmitter()
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    subscribeApp({}, app, 'nmea2000out', () => {
+      throw new Error('boom')
+    })
+    expect(() => app.emit('nmea2000out', 'garbage')).not.toThrow()
+    expect(log).toHaveBeenCalledWith('nmea2000out message not sent: boom')
+    log.mockRestore()
+  })
+
+  test('a real driver: Ydgw02Stream refuses an out-of-range heading', () => {
+    const errors: [string, string][] = []
+    const app = Object.assign(new EventEmitter(), {
+      setProviderError: (id: string, msg: string) => errors.push([id, msg]),
+      setProviderStatus: () => undefined
+    })
+    const stream: any = new (Ydgw02Stream as any)(
+      { app, providerId: 'ydgw' },
+      'network'
+    )
+    stream.cansend = () => true
+    const written: any[] = []
+    stream.sendFrames = (msgs: any) => written.push(msgs)
+
+    expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
+    expect(written).toEqual([])
+    expect(errors).toHaveLength(1)
+    expect(errors[0][0]).toBe('ydgw')
+    expect(errors[0][1]).toMatch(/^outbound PGN 127250 not sent: /)
+    stream.end()
+  })
+})

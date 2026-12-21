@@ -319,6 +319,14 @@ type AppSubscription = {
  * transport), remembering it so that unsubscribeApp can take it off again:
  * a transport that ends, or reconnects, must not leave its handlers on the
  * shared app (#431).
+ *
+ * The handler runs inside the emitter's `app.emit()`, so whatever it throws
+ * would land in the code that emitted the event: a plugin sending a PGN
+ * whose value doesn't fit its field (toPgn throws since 4.0.0-beta.8) would
+ * crash, taking the server down when it sends from a timer, and the other
+ * outputs listening on the same event would not get the PGN. So a throw is
+ * caught here and reported against this transport, and the PGN is dropped
+ * for this output only (#604).
  */
 export function subscribeApp(
   owner: any,
@@ -326,9 +334,37 @@ export function subscribeApp(
   event: string,
   handler: (...args: any[]) => void
 ) {
-  app.on(event, handler)
+  const guarded = (...args: any[]) => {
+    try {
+      handler(...args)
+    } catch (err: unknown) {
+      reportSendError(owner, app, event, args[0], err)
+    }
+  }
+  app.on(event, guarded)
   const subscriptions: AppSubscription[] = (owner.appSubscriptions ??= [])
-  subscriptions.push({ app, event, handler })
+  subscriptions.push({ app, event, handler: guarded })
+}
+
+function reportSendError(
+  owner: any,
+  app: any,
+  event: string,
+  msg: any,
+  err: unknown
+) {
+  const reason = err instanceof Error ? err.message : String(err)
+  const what =
+    msg !== null && typeof msg === 'object' && msg.pgn !== undefined
+      ? `outbound PGN ${msg.pgn}`
+      : `${event} message`
+  const text = `${what} not sent: ${reason}`
+  const providerId = owner?.options?.providerId ?? owner?.providerId
+  if (typeof app?.setProviderError === 'function' && providerId !== undefined) {
+    app.setProviderError(providerId, text)
+  } else {
+    console.error(text)
+  }
 }
 
 /** Take every handler subscribeApp added for `owner` off the app. */
