@@ -325,8 +325,10 @@ type AppSubscription = {
  * whose value doesn't fit its field (toPgn throws since 4.0.0-beta.8) would
  * crash, taking the server down when it sends from a timer, and the other
  * outputs listening on the same event would not get the PGN. So a throw is
- * caught here and reported against this transport; the other outputs still
- * get the PGN (#604).
+ * caught here and logged, and the other outputs still get the PGN (#604).
+ * It is logged rather than reported with setProviderError: the gateway is
+ * still working, and Signal K would show the connection as in error until
+ * its next status, usually the next reconnect.
  */
 export function subscribeApp(
   owner: any,
@@ -338,7 +340,7 @@ export function subscribeApp(
     try {
       handler(...args)
     } catch (err: unknown) {
-      reportSendError(owner, app, event, args[0], err)
+      reportSendError(owner, event, args[0], err)
     }
   }
   app.on(event, guarded)
@@ -346,13 +348,14 @@ export function subscribeApp(
   subscriptions.push({ app, event, handler: guarded })
 }
 
-function reportSendError(
-  owner: any,
-  app: any,
-  event: string,
-  msg: any,
-  err: unknown
-) {
+// How often the same send error is logged again, and how many distinct
+// errors are remembered, so a plugin sending the same bad value from a timer
+// gives one line a minute, not one per PGN.
+const SEND_ERROR_INTERVAL_MS = 60 * 1000
+const SEND_ERROR_MAX_KEYS = 1000
+const sendErrorsSeen = new Map<string, { last: number; suppressed: number }>()
+
+function reportSendError(owner: any, event: string, msg: any, err: unknown) {
   const reason = err instanceof Error ? err.message : String(err)
   const what =
     msg !== null &&
@@ -360,15 +363,30 @@ function reportSendError(
     (typeof msg.pgn === 'number' || typeof msg.pgn === 'string')
       ? `outbound PGN ${msg.pgn}`
       : `${event} message`
+  const providerId = owner?.options?.providerId ?? owner?.providerId
   // "error sending", not "not sent": the handler may have handed the
   // frames on before the throw (an observer of connectionwrite, say).
-  const text = `error sending ${what}: ${reason}`
-  const providerId = owner?.options?.providerId ?? owner?.providerId
-  if (typeof app?.setProviderError === 'function' && providerId !== undefined) {
-    app.setProviderError(providerId, text)
-  } else {
-    console.error(text)
+  const text = `${providerId !== undefined ? `${providerId}: ` : ''}error sending ${what}: ${reason}`
+
+  const now = Date.now()
+  const seen = sendErrorsSeen.get(text)
+  if (seen !== undefined && now - seen.last < SEND_ERROR_INTERVAL_MS) {
+    seen.suppressed++
+    return
   }
+  if (seen === undefined && sendErrorsSeen.size >= SEND_ERROR_MAX_KEYS) {
+    sendErrorsSeen.clear()
+  }
+  const suppressed = seen?.suppressed ?? 0
+  sendErrorsSeen.set(text, { last: now, suppressed: 0 })
+  console.error(
+    suppressed > 0 ? `${text} (${suppressed} more since last logged)` : text
+  )
+}
+
+/** Forget which send errors were logged; for tests. */
+export function resetSendErrorLog() {
+  sendErrorsSeen.clear()
 }
 
 /** Take every handler subscribeApp added for `owner` off the app. */

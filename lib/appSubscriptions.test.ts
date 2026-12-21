@@ -17,7 +17,7 @@ jest.mock('serialport', () => {
   return { SerialPort }
 })
 
-import { subscribeApp, unsubscribeApp } from './utilities'
+import { resetSendErrorLog, subscribeApp, unsubscribeApp } from './utilities'
 import { ActisenseStream } from './actisense-serial'
 import { Ydgw02Stream } from './ydgw02'
 
@@ -87,7 +87,9 @@ describe('Ydgw02Stream', () => {
 })
 
 // A handler runs inside app.emit(): a throw from it must not reach the
-// plugin that emitted the PGN, nor stop the other outputs (#604).
+// plugin that emitted the PGN, nor stop the other outputs (#604). It is
+// logged, not reported with setProviderError, which would show a working
+// gateway as in error.
 describe('a handler that throws', () => {
   const badHeading = {
     pgn: 127250,
@@ -95,40 +97,58 @@ describe('a handler that throws', () => {
     prio: 2,
     fields: { heading: 7 }
   }
+  let log: jest.SpyInstance
 
-  test('is reported against the transport, and later outputs still run', () => {
-    const errors: [string, string][] = []
-    const app = Object.assign(new EventEmitter(), {
-      setProviderError: (id: string, msg: string) => errors.push([id, msg])
-    })
-    const failing = { options: { providerId: 'gw' } }
-    subscribeApp(failing, app, 'nmea2000JsonOut', () => {
-      throw new Error('value 7 is outside its range')
-    })
+  beforeEach(() => {
+    resetSendErrorLog()
+    log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    log.mockRestore()
+    jest.useRealTimers()
+  })
+
+  test('is logged, not a provider error, and later outputs still run', () => {
+    const setProviderError = jest.fn()
+    const app = Object.assign(new EventEmitter(), { setProviderError })
+    subscribeApp(
+      { options: { providerId: 'gw' } },
+      app,
+      'nmea2000JsonOut',
+      () => {
+        throw new Error('value 7 is outside its range')
+      }
+    )
     const seen: any[] = []
     subscribeApp({}, app, 'nmea2000JsonOut', (pgn: any) => seen.push(pgn))
 
     expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
     expect(seen).toEqual([badHeading])
-    expect(errors).toEqual([
-      ['gw', 'error sending outbound PGN 127250: value 7 is outside its range']
+    expect(setProviderError).not.toHaveBeenCalled()
+    expect(log.mock.calls).toEqual([
+      ['gw: error sending outbound PGN 127250: value 7 is outside its range']
     ])
   })
 
-  test('without setProviderError it is logged', () => {
+  test('the same error is logged at most once a minute, with a count', () => {
+    jest.useFakeTimers()
     const app = new EventEmitter()
-    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     subscribeApp({}, app, 'nmea2000out', () => {
       throw new Error('boom')
     })
-    expect(() => app.emit('nmea2000out', 'garbage')).not.toThrow()
-    expect(log).toHaveBeenCalledWith('error sending nmea2000out message: boom')
-    log.mockRestore()
+    for (let i = 0; i < 5; i++) app.emit('nmea2000out', 'garbage')
+    expect(log.mock.calls).toEqual([
+      ['error sending nmea2000out message: boom']
+    ])
+    jest.advanceTimersByTime(60 * 1000)
+    app.emit('nmea2000out', 'garbage')
+    expect(log.mock.calls[1]).toEqual([
+      'error sending nmea2000out message: boom (4 more since last logged)'
+    ])
   })
 
   test('a pgn that cannot be turned into text does not escape', () => {
     const app = new EventEmitter()
-    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     subscribeApp({}, app, 'nmea2000JsonOut', () => {
       throw new Error('boom')
     })
@@ -138,13 +158,12 @@ describe('a handler that throws', () => {
     expect(log).toHaveBeenCalledWith(
       'error sending nmea2000JsonOut message: boom'
     )
-    log.mockRestore()
   })
 
   test('a real driver: Ydgw02Stream refuses an out-of-range heading', () => {
-    const errors: [string, string][] = []
+    const setProviderError = jest.fn()
     const app = Object.assign(new EventEmitter(), {
-      setProviderError: (id: string, msg: string) => errors.push([id, msg]),
+      setProviderError,
       setProviderStatus: () => undefined
     })
     const stream: any = new (Ydgw02Stream as any)(
@@ -157,9 +176,11 @@ describe('a handler that throws', () => {
 
     expect(() => app.emit('nmea2000JsonOut', badHeading)).not.toThrow()
     expect(written).toEqual([])
-    expect(errors).toHaveLength(1)
-    expect(errors[0][0]).toBe('ydgw')
-    expect(errors[0][1]).toMatch(/^error sending outbound PGN 127250: /)
+    expect(setProviderError).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls[0][0]).toMatch(
+      /^ydgw: error sending outbound PGN 127250: /
+    )
     stream.end()
   })
 })
