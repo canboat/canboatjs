@@ -53,6 +53,7 @@ export function iKonvertStream(this: any, options: any) {
   })
 
   this.isTcp = options.tcp === true
+  this.allowFactoryReset = this.isTcp && options.allowFactoryReset === true
 
   // The event the encoded output goes to the transport on.
   this.outEvent =
@@ -221,9 +222,26 @@ iKonvertStream.prototype._transform = function (
     line = line.substring(banner)
   }
 
+  // A factory reset clears the gateway's settings and both PGN lists.
+  // Never put it in the normal setup/retry sequence, even after a reboot.
+  if (this.resetPending) {
+    if (line.startsWith('$PDGY,NAK,') || Date.now() - this.sentTime > 5000) {
+      this.resetPending = false
+      this.setupFailed = true
+      this.setProviderError('NavLink2 factory reset not acknowledged')
+      return done()
+    }
+    if (line !== '$PDGY,ACK,N2NET_RESET') return done()
+    this.resetPending = false
+    // Restart at raw mode, after the offline step.
+    this.state = 1
+    this.expecting = false
+  }
+
   if (line.startsWith('$PDGY,TEXT')) {
     this.debug(line)
-    if (this.isSetup) {
+    if (this.isSetup || this.setupFailed) {
+      this.setupFailed = false
       // The banner after setup: the device rebooted and is offline again.
       // Initialise it again, as canboat does; it is already offline, so
       // this banner answers the first step.
@@ -261,26 +279,50 @@ iKonvertStream.prototype._transform = function (
       return
     }
   } else if (line.startsWith('$PDGY,NAK')) {
-    const parts = line.split(',')
-    const msg = `NavLink2 error ${parts[2]}: ${parts[3]}`
-    console.error(msg)
-    //this.setProviderError(msg)
+    console.error(`NavLink2 error ${line.split(',').slice(2).join(': ')}`)
   }
 
   if (!this.isSetup) {
     this.debug(line)
     let command = this.setupCommands[this.state].split(':')
+    if (this.setupFailed) return done()
+    if (
+      this.isTcp &&
+      this.expecting &&
+      command[1] === '$PDGY,ACK,TX_LIST' &&
+      line === '$PDGY,NAK,ALREADY_INITIALISED'
+    ) {
+      if (this.allowFactoryReset) {
+        this.allowFactoryReset = false
+        this.resetPending = true
+        this.sentTime = Date.now()
+        this.sendString('$PDGY,N2NET_RESET')
+      } else {
+        this.setupFailed = true
+        this.setProviderError('NavLink2 already initialised, TX_LIST rejected')
+      }
+      return done()
+    }
+
     if (!this.expecting) {
       this.sendString(command[0])
       this.expecting = true
       this.sentTime = Date.now()
       this.debug(`Waiting for ${command[1]}`)
     } else {
-      if (line.startsWith(command[1])) {
+      // Status traffic can arrive before the TX_LIMIT reply. Don't let a
+      // delayed NAK for that command authorise a destructive recovery.
+      const matched =
+        this.allowFactoryReset && command[0] === '$PDGY,TX_LIMIT,OFF'
+          ? line.startsWith('$PDGY,ACK,TX_LIMIT') ||
+            line.startsWith('$PDGY,NAK,')
+          : line.startsWith(command[1])
+      if (matched) {
         this.state = this.state + 1
 
         if (this.state == this.setupCommands.length) {
           this.isSetup = true
+          this.allowFactoryReset = false
           this.cansend = true
           this.options.app.emit('nmea2000OutAvailable')
           this.debug('Setup completed')
@@ -292,6 +334,8 @@ iKonvertStream.prototype._transform = function (
           this.debug(`Waiting for ${command[1]}`)
         }
       } else if (Date.now() - this.sentTime > 5000) {
+        // NAKs have no command ID. A late reply after a retry is ambiguous.
+        this.allowFactoryReset = false
         this.debug(`Did not receive expected: ${command[1]}, retrying...`)
         this.sendString(command[0])
         this.sentTime = Date.now()
