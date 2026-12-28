@@ -150,4 +150,26 @@ describe('Send frames to a Yacht Devices gateway', function () {
     ).size.should.equal(1)
     done()
   })
+
+  // Settings saved before the option existed carry no createDevice at all.
+  ;[{}, { createDevice: false }].forEach((options) => {
+    it(`sends once it has heard the bus with ${JSON.stringify(options)}`, () => {
+      const app = new EventEmitter()
+      const sent = []
+      let available = 0
+      app.on('ydwg02-out', (msg) => sent.push(msg))
+      app.on('nmea2000OutAvailable', () => available++)
+      const stream = new Ydgw02({ app, ...options }, 'network')
+      const { forceSend, ...message } = staticData
+
+      app.emit('nmea2000JsonOut', { ...message })
+      sent.length.should.equal(0)
+
+      stream.write('16:29:27.082 R 09F8017F 50 C3 B8 13 47 D8 2B C6')
+      available.should.equal(1)
+      app.emit('nmea2000JsonOut', { ...message })
+      sent.length.should.equal(1)
+      stream.end()
+    })
+  })
 })

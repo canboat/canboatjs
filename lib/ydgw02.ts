@@ -237,11 +237,11 @@ Ydgw02Stream.prototype._transform = function (
 
   if (
     this.sentAvailable === false &&
-    (this.options.createDevice === false ||
-      (this.device && this.device.cansend))
+    // A connection saved before the option existed has it undefined: off too.
+    (!this.options.createDevice || (this.device && this.device.cansend))
   ) {
     this.sentAvailable = true
-    if (this.options.createDevice === false) {
+    if (!this.options.createDevice) {
       this.debug('emit nmea2000OutAvailable')
       this.options.app.emit('nmea2000OutAvailable')
     }
